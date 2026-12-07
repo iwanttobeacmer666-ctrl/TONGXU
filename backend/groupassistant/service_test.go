@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/chenhg5/cc-connect/core"
@@ -35,6 +36,79 @@ func testService(t *testing.T, run runnerFunc) (*Service, *Store) {
 }
 func memberMessage(user, mid, text string) *core.Message {
 	return &core.Message{UserID: user, MessageID: mid, ChannelID: "group", ChatName: "group", Content: text}
+}
+
+func TestNaturalLanguageWaitingNotice(t *testing.T) {
+	for _, tc := range []struct {
+		name, user, text string
+		wait             time.Duration
+		cancel, want     bool
+	}{
+		{name: "fast", user: "alice", text: "hello", wait: 4 * time.Second},
+		{name: "slow", user: "alice", text: "hello", wait: 10 * time.Second, want: true},
+		{name: "canceled", user: "alice", text: "hello", wait: 10 * time.Second, cancel: true},
+		{name: "command", user: "alice", text: "/help"},
+		{name: "denied", user: "unknown", text: "hello"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				service, _ := testService(t, func(ctx context.Context, _ *Snapshot, _ string) (string, error) {
+					timer := time.NewTimer(tc.wait)
+					defer timer.Stop()
+					select {
+					case <-timer.C:
+						return "result", nil
+					case <-ctx.Done():
+						return "", ctx.Err()
+					}
+				})
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				msg := memberMessage(tc.user, "message", tc.text)
+				type notice struct {
+					msg  *core.Message
+					text string
+				}
+				notices := make(chan notice, 2)
+				service.SetWaitingNotifier(func(_ context.Context, target *core.Message, text string) {
+					notices <- notice{target, text}
+				})
+				responses := make(chan Response, 1)
+				go func() { responses <- service.Handle(ctx, msg) }()
+				time.Sleep(4 * time.Second)
+				if len(notices) != 0 {
+					t.Fatal("notice arrived before five seconds")
+				}
+				if tc.cancel {
+					cancel()
+				}
+				time.Sleep(2 * time.Second)
+				synctest.Wait()
+				if tc.want {
+					select {
+					case got := <-notices:
+						if got.msg != msg || got.text != "已收到，正在处理。" {
+							t.Fatalf("unexpected notice: %+v", got)
+						}
+					default:
+						t.Fatal("no waiting notice while the runner was still working")
+					}
+					select {
+					case <-responses:
+						t.Fatal("final response arrived before the runner finished")
+					default:
+					}
+				}
+				if response := <-responses; tc.want && response.Text != "result" {
+					t.Fatalf("final response = %q", response.Text)
+				}
+				time.Sleep(5 * time.Second)
+				if len(notices) != 0 {
+					t.Fatal("unexpected or duplicate waiting notice")
+				}
+			})
+		})
+	}
 }
 
 func TestOwnerAcceptanceModeRejectsOtherMembersBeforeWork(t *testing.T) {

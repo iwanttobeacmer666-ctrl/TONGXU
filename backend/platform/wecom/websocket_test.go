@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -363,6 +364,88 @@ func TestHandleMsgCallback_RepliesToUnauthorizedSender(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for unauthorized reply frame")
+	}
+}
+
+func TestGuardedReplyWaitsForProviderAndUsesSendForExpiredCallback(t *testing.T) {
+	accepted, rejected := 0, 12345
+	for _, tc := range []struct {
+		name, wantCommand string
+		age               time.Duration
+		code              *int
+		wantError         bool
+	}{
+		{"fresh accepted", "aibot_respond_msg", 0, &accepted, false},
+		{"fresh rejected", "aibot_respond_msg", 0, &rejected, true},
+		{"missing status", "aibot_respond_msg", 0, nil, true},
+		{"expired accepted", "aibot_send_msg", wsReplyWindow + time.Minute, &accepted, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			received := make(chan string, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				upgrader := websocket.Upgrader{}
+				conn, err := upgrader.Upgrade(w, r, nil)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer conn.Close()
+				var frame wsFrame
+				if err := conn.ReadJSON(&frame); err != nil {
+					t.Error(err)
+					return
+				}
+				received <- frame.Cmd
+				if err := conn.WriteJSON(wsFrame{Headers: frame.Headers, ErrCode: tc.code, ErrMsg: "private details"}); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer server.Close()
+			conn, _, err := websocket.DefaultDialer.Dial("ws"+server.URL[4:], nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			p := &WSPlatform{conn: conn, mediaGuard: &testMediaGuard{}}
+			ackDone := make(chan error, 1)
+			go func() {
+				var frame wsFrame
+				if err := conn.ReadJSON(&frame); err != nil {
+					ackDone <- err
+					return
+				}
+				p.handleFrame(frame)
+				ackDone <- nil
+			}()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			err = p.Reply(ctx, wsReplyContext{reqID: "original", chatID: "group", receivedAt: time.Now().Add(-tc.age)}, "result")
+			if (err != nil) != tc.wantError {
+				t.Fatalf("error = %v, want error = %v", err, tc.wantError)
+			}
+			if tc.code != nil && *tc.code != 0 {
+				var rejected *core.DeliveryRejection
+				if !errors.As(err, &rejected) || rejected.Code != "12345" || strings.Contains(err.Error(), "private details") {
+					t.Fatalf("expected sanitized rejection, got %v", err)
+				}
+			}
+			select {
+			case command := <-received:
+				if command != tc.wantCommand {
+					t.Fatalf("command = %q, want %q", command, tc.wantCommand)
+				}
+			case <-ctx.Done():
+				t.Fatal("no outgoing frame")
+			}
+			select {
+			case err := <-ackDone:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal("no acknowledgement")
+			}
+		})
 	}
 }
 

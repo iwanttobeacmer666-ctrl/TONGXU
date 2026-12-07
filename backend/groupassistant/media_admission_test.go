@@ -9,6 +9,21 @@ import (
 	"github.com/chenhg5/cc-connect/core"
 )
 
+func TestOverloadReplyRequiresGroupAdmission(t *testing.T) {
+	svc, _ := testService(t, nilRunner())
+	defer svc.Close()
+	if got := svc.BusyReply(memberMessage("alice", "allowed", "work")); got != svc.T(core.MsgGroupBusy) {
+		t.Fatal(got)
+	}
+	if got := svc.BusyReply(memberMessage("stranger", "denied", "work")); got != "" {
+		t.Fatal(got)
+	}
+	if svc.AllowReservedControl(memberMessage("alice", "stop", "/stop a")) ||
+		!svc.AllowReservedControl(memberMessage("owner", "stop", "/stop a")) {
+		t.Fatal("reserved control slots must be restricted to the owner")
+	}
+}
+
 func TestMediaAdmissionRejectsBeforeReservationAndWhoamiSkipsAttachments(t *testing.T) {
 	svc, _ := testService(t, nilRunner())
 	for _, tc := range []struct {

@@ -30,7 +30,7 @@ var credentialAssignment = regexp.MustCompile(`(?i)((?:api[_-]?key|access[_-]?to
 var bearerCredential = regexp.MustCompile(`(?i)(?:bearer|basic)\s+[^\s"']+|sk-[a-zA-Z0-9_-]{16,}`)
 
 func redactProgress(text string) string {
-	for _, key := range []string{"CC_GROUP_BOT_SECRET", "OPENAI_API_KEY", "AZURE_OPENAI_API_KEY"} {
+	for _, key := range []string{"CC_GROUP_BOT_SECRET", "CC_GROUP_QQ_TOKEN", "OPENAI_API_KEY", "AZURE_OPENAI_API_KEY"} {
 		if secret := os.Getenv(key); secret != "" {
 			text = strings.ReplaceAll(text, secret, "[redacted]")
 		}

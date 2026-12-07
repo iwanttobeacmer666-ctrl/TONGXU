@@ -66,7 +66,7 @@ internal sealed class OnlineRelease
         using (var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })) {
             timeout.CancelAfter(TimeSpan.FromMinutes(15));
             client.Timeout = System.Threading.Timeout.InfiniteTimeSpan;
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("TONGXU-Setup/1.0.0");
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("TONGXU-Setup/2.0.0");
             for (var redirect = 0; redirect < 6; redirect++) {
                 if (!Allowed(url)) throw new InvalidDataException("程序下载重定向到不受信任的地址。");
                 using (var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, timeout.Token)) {

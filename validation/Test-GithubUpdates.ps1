@@ -1,8 +1,9 @@
-param([string]$ProjectRoot = (Split-Path $PSScriptRoot -Parent),[string]$DotNet='D:\dotnet\dotnet.exe')
+param([string]$ProjectRoot = (Split-Path $PSScriptRoot -Parent),[string]$DotNet='dotnet.exe')
 $ErrorActionPreference='Stop'
-if (-not (Test-Path -LiteralPath $DotNet -PathType Leaf)) { throw 'Use an existing .NET SDK; this test does not install tools.' }
+$DotNet=(Get-Command $DotNet -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+if (-not $DotNet) { throw 'Use an existing .NET SDK; this test does not install tools.' }
 $taskCache = Join-Path $ProjectRoot 'build-cache\desktop'
-$taskVariables = @{DOTNET_CLI_HOME=$taskCache;DOTNET_SKIP_FIRST_TIME_EXPERIENCE='1';DOTNET_ADD_GLOBAL_TOOLS_TO_PATH='false';DOTNET_GENERATE_ASPNET_CERTIFICATE='false';DOTNET_CLI_TELEMETRY_OPTOUT='1';DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE='true';NUGET_PACKAGES=(Join-Path $taskCache 'packages')}
+$taskVariables = @{DOTNET_CLI_HOME=$taskCache;DOTNET_SKIP_FIRST_TIME_EXPERIENCE='1';DOTNET_CLI_TELEMETRY_OPTOUT='1';DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE='true';NUGET_PACKAGES=(Join-Path $taskCache 'packages')}
 $taskSaved = @{}
 try {
     foreach ($taskKey in $taskVariables.Keys) { $taskSaved[$taskKey]=[Environment]::GetEnvironmentVariable($taskKey,'Process'); [Environment]::SetEnvironmentVariable($taskKey,$taskVariables[$taskKey],'Process') }

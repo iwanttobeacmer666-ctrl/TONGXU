@@ -706,12 +706,14 @@ const (
 	MsgGroupFailed                 MsgKey = "group_failed"
 	MsgGroupUnavailable            MsgKey = "group_unavailable"
 	MsgGroupBusy                   MsgKey = "group_busy"
+	MsgGroupWorking                MsgKey = "group_working"
 	MsgGroupMediaBusy              MsgKey = "group_media_busy"
 	MsgGroupMediaFailed            MsgKey = "group_media_failed"
 	MsgGroupChanged                MsgKey = "group_changed"
 	MsgGroupIdentity               MsgKey = "group_identity"
 	MsgGroupList                   MsgKey = "group_list"
 	MsgGroupFile                   MsgKey = "group_file"
+	MsgGroupFileDeliveryFailed     MsgKey = "group_file_delivery_failed"
 	MsgGroupSaved                  MsgKey = "group_saved"
 	MsgGroupTimeout                MsgKey = "group_timeout"
 	MsgGroupOverwrite              MsgKey = "group_overwrite"
@@ -771,10 +773,10 @@ var messages = map[MsgKey]map[Language]string{
 		LangSpanish:            "Decisión de aprobación registrada.",
 	},
 	MsgGroupProbeIdentity: {
-		LangEnglish:            "WeCom connection test succeeded.\nUser ID: %s\nGroup ID: %s\nThis test does not run Codex or access workspace files.",
-		LangChinese:            "企微连接测试成功。\n你的用户 ID：%s\n群 ID：%s\n当前仅测试连接，不调用 Codex、不操作工作文件。",
-		LangTraditionalChinese: "企微連線測試成功。\n使用者 ID：%s\n群組 ID：%s\n此測試不啟動 Codex，也不操作工作檔案。",
-		LangJapanese:           "WeCom 接続テストに成功しました。\nユーザー ID: %s\nグループ ID: %s\nCodex の実行や作業ファイルへのアクセスは行いません。",
+		LangEnglish:            "Connection test succeeded.\nUser ID: %s\nGroup ID: %s\nThis test does not run Codex or access workspace files.",
+		LangChinese:            "连接测试成功。\n你的用户 ID：%s\n群 ID：%s\n当前仅测试连接，不调用 Codex、不操作工作文件。",
+		LangTraditionalChinese: "連線測試成功。\n使用者 ID：%s\n群組 ID：%s\n此測試不啟動 Codex，也不操作工作檔案。",
+		LangJapanese:           "接続テストに成功しました。\nユーザー ID: %s\nグループ ID: %s\nCodex の実行や作業ファイルへのアクセスは行いません。",
 		LangSpanish:            "Conexión de prueba correcta.\nID de usuario: %s\nID de grupo: %s\nLa prueba no ejecuta Codex ni accede a archivos de trabajo.",
 	},
 	MsgGroupProbeHelp: {
@@ -785,10 +787,10 @@ var messages = map[MsgKey]map[Language]string{
 		LangSpanish:            "Modo de prueba. Menciona al bot con /whoami en un grupo de prueba para obtener los ID. No ejecuta tareas.",
 	},
 	MsgGroupProbeStarted: {
-		LangEnglish:            "WeCom connection test started. After connection, mention the bot with /whoami in a test group. Ctrl+C stops the test.",
-		LangChinese:            "企微连接测试已启动，正在连接。连接成功后，请在测试群中 @机器人发送 /whoami。按 Ctrl+C 停止。",
-		LangTraditionalChinese: "企微連線測試已啟動。連線成功後，請在測試群組中 @機器人傳送 /whoami。按 Ctrl+C 停止。",
-		LangJapanese:           "WeCom 接続テストを開始しました。接続後、テストグループで @して /whoami を送信してください。Ctrl+C で停止します。",
+		LangEnglish:            "Platform connection test started. After connection, mention the bot with /whoami in a test group. Ctrl+C stops the test.",
+		LangChinese:            "平台连接测试已启动，正在连接。连接成功后，请在测试群中 @机器人发送 /whoami。按 Ctrl+C 停止。",
+		LangTraditionalChinese: "平台連線測試已啟動。連線成功後，請在測試群組中 @機器人傳送 /whoami。按 Ctrl+C 停止。",
+		LangJapanese:           "プラットフォーム接続テストを開始しました。接続後、テストグループで @して /whoami を送信してください。Ctrl+C で停止します。",
 		LangSpanish:            "Prueba iniciada. Tras conectar, menciona al bot con /whoami en un grupo de prueba. Ctrl+C para detener.",
 	},
 	MsgGroupOverwrite: {LangEnglish: "Overwrite", LangChinese: "覆盖", LangTraditionalChinese: "覆寫", LangJapanese: "上書き", LangSpanish: "Sobrescribir"},
@@ -850,11 +852,11 @@ var messages = map[MsgKey]map[Language]string{
 		LangSpanish:            "Hay una descarga en curso. Esta solicitud no fue aceptada; vuelve a enviarla más tarde.",
 	},
 	MsgGroupMediaFailed: {
-		LangEnglish:            "An attachment failed to download, exceeded the 8 MiB / 20 attachment limit, or was canceled. The entire request was stopped; check the attachments and resend.",
-		LangChinese:            "附件下载失败、超过合计 8 MiB／20 个限制或已取消，整条请求已停止；请核对附件后重新发送。",
-		LangTraditionalChinese: "附件下載失敗、超過合計 8 MiB／20 個限制或已取消，整個請求已停止；請核對附件後重新傳送。",
-		LangJapanese:           "添付ファイルの取得失敗、合計8 MiB・20件の制限超過、またはキャンセルによりリクエスト全体を停止しました。確認して再送してください。",
-		LangSpanish:            "Falló la descarga, se superó el límite total de 8 MiB / 20 adjuntos o se canceló. Se detuvo toda la solicitud; comprueba los adjuntos y reenvíala.",
+		LangEnglish:            "The attachment download failed, exceeded this group's limits, or was canceled. The request stopped; check the attachments and resend.",
+		LangChinese:            "附件下载失败、超出当前群的限额或已取消。整条请求已停止，请核对附件后重新发送。",
+		LangTraditionalChinese: "附件下載失敗、超出目前群組的限額或已取消。整個請求已停止，請核對附件後重新傳送。",
+		LangJapanese:           "添付ファイルの取得失敗、グループの上限超過、またはキャンセルによりリクエストを停止しました。確認して再送してください。",
+		LangSpanish:            "Falló la descarga, se superaron los límites del grupo o se canceló. Se detuvo la solicitud; comprueba los adjuntos y reenvíala.",
 	},
 	MsgGroupBusy: {
 		LangEnglish:            "The task queue is full. Try again later.",
@@ -862,6 +864,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "工作佇列已滿，請稍後再試。",
 		LangJapanese:           "キューが満杯です。後で再試行してください。",
 		LangSpanish:            "La cola está llena; inténtalo más tarde.",
+	},
+	MsgGroupWorking: {
+		LangEnglish:            "Request received. Working on it.",
+		LangChinese:            "已收到，正在处理。",
+		LangTraditionalChinese: "已收到，正在處理。",
+		LangJapanese:           "リクエストを受け付けました。処理中です。",
+		LangSpanish:            "Solicitud recibida. En proceso.",
 	},
 	MsgGroupChanged: {
 		LangEnglish:            "The original file changed. Request the operation again.",
@@ -891,6 +900,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangJapanese:           "ファイル: %s",
 		LangSpanish:            "Archivo: %s",
 	},
+	MsgGroupFileDeliveryFailed: {
+		LangEnglish:            "Some files could not be sent to the group. Use /read <filename> to request a file again.",
+		LangChinese:            "有文件未能发到群里。可以用 /read <文件名> 重新获取。",
+		LangTraditionalChinese: "有檔案未能傳到群組。可以用 /read <檔名> 重新取得。",
+		LangJapanese:           "一部のファイルをグループに送信できませんでした。/read <ファイル名> で再取得できます。",
+		LangSpanish:            "No se pudieron enviar algunos archivos al grupo. Usa /read <nombre de archivo> para solicitarlos de nuevo.",
+	},
 	MsgGroupSaved: {
 		LangEnglish:            "Saved: %s",
 		LangChinese:            "已保存：%s",
@@ -899,11 +915,11 @@ var messages = map[MsgKey]map[Language]string{
 		LangSpanish:            "Guardado: %s",
 	},
 	MsgGroupTimeout: {
-		LangEnglish:            "The 5-minute task limit was reached. Unpublished changes were not applied.",
-		LangChinese:            "任务达到5分钟上限，尚未发布的工作副本变更没有写回原文件。",
-		LangTraditionalChinese: "工作達到5分鐘上限，尚未發布的變更沒有寫回原檔案。",
-		LangJapanese:           "5分の上限に達しました。未公開の変更は元のファイルに反映されていません。",
-		LangSpanish:            "Se alcanzó el límite de 5 minutos; los cambios pendientes no se aplicaron.",
+		LangEnglish:            "The task reached its time limit. Unpublished changes were not applied.",
+		LangChinese:            "任务已达到执行时限，尚未发布的工作副本变更没有写回原文件。",
+		LangTraditionalChinese: "工作已達執行時限，尚未發布的變更沒有寫回原檔案。",
+		LangJapanese:           "実行時間の上限に達しました。未公開の変更は元のファイルに反映されていません。",
+		LangSpanish:            "Se alcanzó el límite de ejecución; los cambios pendientes no se aplicaron.",
 	},
 	MsgStarting: {
 		LangEnglish:            "⏳ Processing...",

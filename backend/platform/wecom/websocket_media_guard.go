@@ -54,20 +54,18 @@ func (p *WSPlatform) dispatchWSMediaInbound(body *wsMsgCallbackBody, sessionKey,
 		return
 	}
 	admission, err := p.mediaGuard.AdmitMedia(p.mediaContext(), msg, count)
-	if err != nil {
-		p.mediaMu.Unlock()
-		p.mediaFailure(rctx, err)
-		return
-	}
 	p.mediaWG.Add(1)
 	p.mediaMu.Unlock()
 	go func() {
 		defer p.mediaWG.Done()
+		if err != nil {
+			p.mediaFailure(rctx, err)
+			return
+		}
 		if admission == nil {
 			p.mediaHandler(p.mediaContext(), p, msg)
 			return
 		}
-		defer admission.Close()
 		p.deliverWSMediaInbound(body, sessionKey, chatName, rctx, current, quoted, fromVoice, &admittedWSMedia{admission, msg})
 	}()
 }

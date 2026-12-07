@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -17,6 +19,8 @@ import (
 	"unicode"
 
 	"github.com/chenhg5/cc-connect/core"
+	"github.com/chenhg5/cc-connect/platform/internal/groupchat"
+	"github.com/gorilla/websocket"
 
 	"github.com/open-dingtalk/dingtalk-stream-sdk-go/chatbot"
 	dingtalkClient "github.com/open-dingtalk/dingtalk-stream-sdk-go/client"
@@ -71,6 +75,14 @@ type downloadResponse struct {
 }
 
 type Platform struct {
+	groupAssistant        bool
+	inbound               groupchat.Inbound
+	assistantMu           sync.Mutex
+	assistantState        string
+	assistantConnectedAt  time.Time
+	assistantDiagnostics  bool
+	assistantConn         *websocket.Conn
+	assistantWG           sync.WaitGroup
 	clientID              string
 	clientSecret          string
 	robotCode             string
@@ -99,6 +111,7 @@ type Platform struct {
 }
 
 func New(opts map[string]any) (core.Platform, error) {
+	groupAssistant, _ := opts["group_assistant"].(bool)
 	clientID, _ := opts["client_id"].(string)
 	clientSecret, _ := opts["client_secret"].(string)
 	robotCode, _ := opts["robot_code"].(string)
@@ -158,14 +171,22 @@ func New(opts map[string]any) (core.Platform, error) {
 	}
 	cardFinalPreviewMessage, _ := opts["card_final_preview_message"].(bool)
 
+	httpClient := &http.Client{Timeout: 30 * time.Second}
+	if groupAssistant {
+		httpClient = newAssistantHTTPClient()
+	}
+	assistantDiagnostics, _ := opts["assistant_diagnostics"].(bool)
 	return &Platform{
+		groupAssistant:          groupAssistant,
+		assistantDiagnostics:    assistantDiagnostics,
+		assistantState:          "stopped",
 		clientID:                clientID,
 		clientSecret:            clientSecret,
 		robotCode:               robotCode,
 		agentID:                 agentID,
 		allowFrom:               allowFrom,
 		shareSessionInChannel:   shareSessionInChannel,
-		httpClient:              &http.Client{Timeout: 30 * time.Second},
+		httpClient:              httpClient,
 		reactionEmoji:           reactionEmoji,
 		doneEmoji:               doneEmoji,
 		cardTemplateID:          cardTemplateID,
@@ -178,6 +199,9 @@ func New(opts map[string]any) (core.Platform, error) {
 func (p *Platform) Name() string { return "dingtalk" }
 
 func (p *Platform) Start(handler core.MessageHandler) error {
+	if p.groupAssistant {
+		return p.startAssistant(handler)
+	}
 	p.handler = handler
 
 	p.streamClient = dingtalkClient.NewStreamClient(
@@ -239,6 +263,10 @@ func (p *Platform) Start(handler core.MessageHandler) error {
 // BotCallbackDataModel plus our own richTextContent to recover fields that
 // the SDK's typed model silently drops (isReplyMsg, repliedMsg).
 func (p *Platform) onRawMessage(rawJSON string) {
+	if p.groupAssistant {
+		p.onAssistantRaw(rawJSON)
+		return
+	}
 	var data chatbot.BotCallbackDataModel
 	if err := json.Unmarshal([]byte(rawJSON), &data); err != nil {
 		slog.Error("dingtalk: failed to parse callback data", "error", err)
@@ -788,6 +816,10 @@ func (p *Platform) getDownloadURL(downloadCode string, robotCodes ...string) (st
 }
 
 func (p *Platform) getAccessToken() (string, error) {
+	return p.getAccessTokenContext(context.Background())
+}
+
+func (p *Platform) getAccessTokenContext(ctx context.Context) (string, error) {
 	p.tokenMu.Lock()
 	defer p.tokenMu.Unlock()
 
@@ -809,7 +841,7 @@ func (p *Platform) getAccessToken() (string, error) {
 		return "", fmt.Errorf("marshal request: %w", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(bodyBytes))
 	if err != nil {
@@ -882,16 +914,16 @@ func validateSendResponse(resp *http.Response, proactive bool) error {
 	}
 	decodeErr := json.Unmarshal(body, &result)
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("dingtalk: send rejected: status=%d, code=%q", resp.StatusCode, result.Code)
+		return &core.DeliveryRejection{HTTPStatus: resp.StatusCode, Code: result.Code}
 	}
 	if decodeErr != nil {
 		return fmt.Errorf("dingtalk: invalid send response (delivery unconfirmed): %w", decodeErr)
 	}
 	if result.ErrCode != nil && *result.ErrCode != 0 {
-		return fmt.Errorf("dingtalk: send rejected: errcode=%d", *result.ErrCode)
+		return &core.DeliveryRejection{HTTPStatus: resp.StatusCode, Code: fmt.Sprint(*result.ErrCode)}
 	}
 	if result.Code != "" {
-		return fmt.Errorf("dingtalk: send rejected: code=%q", result.Code)
+		return &core.DeliveryRejection{HTTPStatus: resp.StatusCode, Code: result.Code}
 	}
 	if !proactive {
 		if result.ErrCode == nil {
@@ -951,6 +983,9 @@ func (p *Platform) ReplyWithAt(ctx context.Context, rctx any, content string, at
 }
 
 func (p *Platform) Reply(ctx context.Context, rctx any, content string) error {
+	if p.groupAssistant {
+		return p.assistantReply(ctx, rctx, content)
+	}
 	rc, ok := rctx.(replyContext)
 	if !ok {
 		return fmt.Errorf("dingtalk: invalid reply context type %T", rctx)
@@ -960,7 +995,10 @@ func (p *Platform) Reply(ctx context.Context, rctx any, content string) error {
 	if rc.useProactiveAPI() {
 		return p.sendProactiveMessage(ctx, rc, content)
 	}
+	return sendWebhookMarkdown(ctx, core.HTTPClient, rc, content)
+}
 
+func sendWebhookMarkdown(ctx context.Context, client *http.Client, rc replyContext, content string) error {
 	atUserIds := extractAtUserIds(content)
 
 	content = preprocessDingTalkMarkdown(content)
@@ -986,8 +1024,13 @@ func (p *Platform) Reply(ctx context.Context, rctx any, content string) error {
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := core.HTTPClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
+		// url.Error includes the signed session URL.
+		var requestErr *url.Error
+		if errors.As(err, &requestErr) {
+			err = requestErr.Err
+		}
 		return fmt.Errorf("dingtalk: send reply: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -997,6 +1040,9 @@ func (p *Platform) Reply(ctx context.Context, rctx any, content string) error {
 
 // Send sends a new message, using OpenAPI when the session webhook is missing or expired.
 func (p *Platform) Send(ctx context.Context, rctx any, content string) error {
+	if p.groupAssistant {
+		return p.assistantReply(ctx, rctx, content)
+	}
 	rc, ok := rctx.(replyContext)
 	if !ok {
 		return fmt.Errorf("dingtalk: invalid reply context type %T", rctx)
@@ -1262,11 +1308,8 @@ func (p *Platform) SendFile(ctx context.Context, rctx any, file core.FileAttachm
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	respBody, _ := io.ReadAll(resp.Body)
-	slog.Debug("dingtalk: file message response", "status", resp.StatusCode, "body", string(respBody))
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("dingtalk: send file failed: status=%d, body=%s", resp.StatusCode, string(respBody))
+	if err := validateSendResponse(resp, true); err != nil {
+		return err
 	}
 
 	slog.Info("dingtalk: file message sent", "media_id", mediaID, "name", name, "user", rc.senderStaffId)
@@ -1533,6 +1576,9 @@ func (p *Platform) uploadMedia(ctx context.Context, data []byte, fileName, media
 }
 
 func (p *Platform) Stop() error {
+	if p.groupAssistant {
+		return p.stopAssistant()
+	}
 	if p.streamCtxCancel != nil {
 		p.streamCtxCancel()
 	}
@@ -1780,7 +1826,7 @@ func (p *Platform) sendProactiveMessage(ctx context.Context, rc replyContext, co
 	if rc.isGroup && rc.conversationId != "" {
 		// Group message via /v1.0/robot/groupMessages/send
 		apiURL = "https://api.dingtalk.com/v1.0/robot/groupMessages/send"
-		msgParam, _ := json.Marshal(map[string]string{"text": content})
+		msgParam, _ := json.Marshal(map[string]string{"title": cardTitleFromContent(content), "text": content})
 		requestBody = map[string]any{
 			"robotCode":          p.robotCode,
 			"openConversationId": rc.conversationId,

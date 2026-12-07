@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/chenhg5/cc-connect/core"
+	"github.com/chenhg5/cc-connect/platform/internal/groupchat"
 
 	lark "github.com/larksuite/oapi-sdk-go/v3"
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
@@ -116,6 +117,11 @@ type replyContext struct {
 }
 
 type Platform struct {
+	groupAssistant             bool
+	inbound                    groupchat.Inbound
+	assistantState             string
+	assistantConnectedAt       time.Time
+	assistantDiagnostics       bool
 	mu                         sync.RWMutex
 	platformName               string
 	domain                     string
@@ -332,6 +338,8 @@ func New(opts map[string]any) (core.Platform, error) {
 }
 
 func newPlatform(name, domain string, opts map[string]any) (core.Platform, error) {
+	groupAssistant, _ := opts["group_assistant"].(bool)
+	assistantDiagnostics, _ := opts["assistant_diagnostics"].(bool)
 	appID, _ := opts["app_id"].(string)
 	appSecret, _ := opts["app_secret"].(string)
 	if appID == "" || appSecret == "" {
@@ -473,6 +481,9 @@ func newPlatform(name, domain string, opts map[string]any) (core.Platform, error
 	}
 
 	base := &Platform{
+		groupAssistant:             groupAssistant,
+		assistantDiagnostics:       assistantDiagnostics,
+		assistantState:             "stopped",
 		platformName:               name,
 		domain:                     domain,
 		appID:                      appID,
@@ -505,6 +516,9 @@ func newPlatform(name, domain string, opts map[string]any) (core.Platform, error
 		resourceDownloadHTTP:       &http.Client{Timeout: 60 * time.Second},
 		resourceChunkSize:          resourceChunkSize,
 		resourceMaxBytes:           defaultResourceMaxBytes,
+	}
+	if groupAssistant {
+		base.resourceDownloadHTTP = groupchat.HTTPClient()
 	}
 	if !useInteractiveCard {
 		base.self = base
@@ -559,6 +573,10 @@ func (p *Platform) KeepPreviewOnFinish() bool {
 }
 
 func (p *Platform) Start(handler core.MessageHandler) error {
+	if p.groupAssistant {
+		p.inbound.Start()
+		p.setAssistantState("connecting")
+	}
 	p.mu.Lock()
 	p.handler = handler
 	p.mu.Unlock()
@@ -687,6 +705,9 @@ func (p *Platform) startWebSocketMode() error {
 		larkws.WithLogLevel(larkcore.LogLevelInfo),
 		larkws.WithLogger(&sanitizingLogger{inner: larkcore.NewEventLogger()}),
 	}
+	if p.groupAssistant {
+		wsOpts = append(wsOpts, larkws.WithLogger(&assistantWSLogger{p: p}))
+	}
 	if p.domain != lark.FeishuBaseUrl {
 		wsOpts = append(wsOpts, larkws.WithDomain(p.domain))
 	}
@@ -764,6 +785,9 @@ func (p *Platform) webhookHandler(w http.ResponseWriter, r *http.Request) {
 //   - act:/xxx   — execute an action, then render and update the card in-place
 //   - cmd:/xxx   — legacy: dispatch as a user command (sends a new message)
 func (p *Platform) onCardAction(event *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, error) {
+	if p.groupAssistant {
+		return nil, nil
+	}
 	if event.Event == nil || event.Event.Action == nil {
 		return nil, nil
 	}
@@ -1450,6 +1474,9 @@ func (p *Platform) dispatchImageBatchEntry(entry *imageBatchEntry) {
 }
 
 func (p *Platform) onMessageRecalled(_ context.Context, event *larkim.P2MessageRecalledV1) error {
+	if p.groupAssistant {
+		return nil
+	}
 	if event == nil || event.Event == nil {
 		return nil
 	}
@@ -1694,6 +1721,9 @@ func (p *Platform) isGroupHistoryNewCommand(msgType, content string, mentions []
 }
 
 func (p *Platform) onMessage(ctx context.Context, event *larkim.P2MessageReceiveV1) error {
+	if p.groupAssistant {
+		return p.onAssistantMessage(event)
+	}
 	msg := event.Event.Message
 	sender := event.Event.Sender
 
@@ -3363,6 +3393,9 @@ func (p *Platform) formatMergeForwardTree(parentID string, childrenMap map[strin
 }
 
 func (p *Platform) Reply(ctx context.Context, rctx any, content string) error {
+	if p.groupAssistant {
+		return p.assistantReply(ctx, rctx, content)
+	}
 	rc, ok := rctx.(replyContext)
 	if !ok {
 		return fmt.Errorf("%s: invalid reply context type %T", p.tag(), rctx)
@@ -3381,6 +3414,9 @@ func (p *Platform) Reply(ctx context.Context, rctx any, content string) error {
 // is sent as a reply (quoting the original) so the conversation stays threaded.
 // Falls back to creating a standalone message when no message ID exists.
 func (p *Platform) Send(ctx context.Context, rctx any, content string) error {
+	if p.groupAssistant {
+		return p.assistantReply(ctx, rctx, content)
+	}
 	rc, ok := rctx.(replyContext)
 	if !ok {
 		return fmt.Errorf("%s: invalid reply context type %T", p.tag(), rctx)
@@ -3994,7 +4030,7 @@ func (p *Platform) fetchBotOpenID() (string, error) {
 
 func isBotMentioned(mentions []*larkim.MentionEvent, botOpenID string) bool {
 	for _, m := range mentions {
-		if m.Id != nil && m.Id.OpenId != nil && *m.Id.OpenId == botOpenID {
+		if m != nil && m.Id != nil && m.Id.OpenId != nil && *m.Id.OpenId == botOpenID {
 			return true
 		}
 	}
@@ -4130,7 +4166,7 @@ func stripMentions(text string, mentions []*larkim.MentionEvent, botOpenID strin
 		return text
 	}
 	for _, m := range mentions {
-		if m.Key == nil {
+		if m == nil || m.Key == nil {
 			continue
 		}
 		if botOpenID != "" && m.Id != nil && m.Id.OpenId != nil && *m.Id.OpenId == botOpenID {
@@ -4218,6 +4254,9 @@ func (p *Platform) replyMessage(ctx context.Context, rc replyContext, msgType, c
 				return fmt.Errorf("%s: reply api call: %w", p.tag(), err)
 			}
 			if !resp.Success() {
+				if p.groupAssistant {
+					return &core.DeliveryRejection{Code: fmt.Sprint(resp.Code)}
+				}
 				return fmt.Errorf("%s: reply failed code=%d msg=%s", p.tag(), resp.Code, resp.Msg)
 			}
 			return nil
@@ -4241,6 +4280,9 @@ func (p *Platform) createMessage(ctx context.Context, chatID, msgType, content, 
 				return fmt.Errorf("%s: %s api call: %w", p.tag(), op, err)
 			}
 			if !resp.Success() {
+				if p.groupAssistant {
+					return &core.DeliveryRejection{Code: fmt.Sprint(resp.Code)}
+				}
 				return fmt.Errorf("%s: %s failed code=%d msg=%s", p.tag(), op, resp.Code, resp.Msg)
 			}
 			return nil
@@ -5593,6 +5635,10 @@ func (p *Platform) updateCardEntity(ctx context.Context, h *feishuPreviewHandle,
 }
 
 func (p *Platform) Stop() error {
+	if p.groupAssistant {
+		p.setAssistantState("stopped")
+		p.inbound.Stop()
+	}
 	// Issue #1618: stop the background supervisor that retries the
 	// bot-info API when startup discovery fails. Without this the
 	// goroutine could outlive the platform and leak into the next
@@ -5922,6 +5968,9 @@ func isPostBotMention(userID, botOpenID string, mentions []*larkim.MentionEvent)
 // This allows users to configure menu items in the Feishu developer
 // console with event_key set to commands like "/help", "/status", etc.
 func (p *Platform) onBotMenu(event *larkapplication.P2BotMenuV6) error {
+	if p.groupAssistant {
+		return nil
+	}
 	if event == nil || event.Event == nil || event.Event.EventKey == nil {
 		return nil
 	}

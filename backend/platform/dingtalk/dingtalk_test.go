@@ -830,7 +830,7 @@ func (f *fakeDingTalkAttachmentRT) RoundTrip(req *http.Request) (*http.Response,
 	f.calls = append(f.calls, dingtalkAttachmentCall{path: req.URL.Path, body: body})
 	return &http.Response{
 		StatusCode: http.StatusOK,
-		Body:       io.NopCloser(strings.NewReader(`{}`)),
+		Body:       io.NopCloser(strings.NewReader(`{"processQueryKey":"sent"}`)),
 		Header:     make(http.Header),
 		Request:    req,
 	}, nil

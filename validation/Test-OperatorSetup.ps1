@@ -1,4 +1,4 @@
-﻿param([string]$ProjectRoot = (Split-Path $PSScriptRoot -Parent), [string]$Go = 'D:\Go\bin\go.exe')
+﻿param([string]$ProjectRoot = (Split-Path $PSScriptRoot -Parent), [string]$Go = 'go.exe')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $ProjectRoot 'Operator-Setup.ps1')
 $script:answers = [Collections.Generic.Queue[string]]::new()
@@ -15,7 +15,7 @@ function Assert-Rejected([scriptblock]$Action) {
 $taskDirectory = Join-Path $ProjectRoot ('validation\operator-fixture-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $taskDirectory | Out-Null
 try {
-    $base = Get-Content (Join-Path $ProjectRoot 'config.group-assistant.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $base = Get-Content (Join-Path $ProjectRoot 'config.group-assistant.example.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     # Config fixtures inspect a native PE but never execute it as Codex. Do
     # not depend on a desktop version directory surviving an app update.
     $base.CodexCommand = Join-Path $ProjectRoot 'bin\group-assistant.exe'
@@ -157,7 +157,7 @@ try {
         # project with a fake binary and queued console input; never a real bot.
         $app = Join-Path $taskDirectory 'app'
         New-Item -ItemType Directory -Path (Join-Path $app 'bin'),(Join-Path $app 'runtime') | Out-Null
-        foreach ($scriptName in @('Start-GroupAssistant.ps1','Configure-GroupAssistant.ps1','Operator-Setup.ps1','Operator-Paths.ps1','Runtime-Paths.ps1','Test-Office.ps1','Login-Codex.ps1')) {
+        foreach ($scriptName in @('Start-GroupAssistant.ps1','Configure-GroupAssistant.ps1','Bot-Registry.ps1','Operator-Setup.ps1','Operator-Paths.ps1','Runtime-Paths.ps1','Test-Office.ps1','Login-Codex.ps1')) {
             Copy-Item -LiteralPath (Join-Path $ProjectRoot $scriptName) -Destination (Join-Path $app $scriptName)
         }
         Copy-Item -LiteralPath $fixtureBinary -Destination (Join-Path $app 'bin\group-assistant.exe')
@@ -188,7 +188,7 @@ try {
         # Canceling first configuration must not persist or start anything.
         $canceledApp=Join-Path $taskDirectory 'cancel-app'
         New-Item -ItemType Directory -Path (Join-Path $canceledApp 'bin'),(Join-Path $canceledApp 'runtime') | Out-Null
-        foreach($scriptName in @('Start-GroupAssistant.ps1','Operator-Setup.ps1','Operator-Paths.ps1','Runtime-Paths.ps1')) {
+        foreach($scriptName in @('Start-GroupAssistant.ps1','Bot-Registry.ps1','Operator-Setup.ps1','Operator-Paths.ps1','Runtime-Paths.ps1')) {
             Copy-Item -LiteralPath (Join-Path $ProjectRoot $scriptName) -Destination (Join-Path $canceledApp $scriptName)
         }
         Copy-Item -LiteralPath $fixtureBinary -Destination (Join-Path $canceledApp 'bin\group-assistant.exe')
@@ -256,10 +256,15 @@ try {
         # base executable so regressions cannot accidentally launch real Codex.
         $loginBase = Get-OperatorBase $app
         $loginBase.CodexCommand = Join-Path $app 'NEVER-RUN.exe'
+        $loginBase.Groups = @('YOUR_GROUP_ID')
         Write-PrivateJson (Join-Path $app 'config.group-assistant.json') $loginBase
+        Write-PrivateJson (Join-Path $app 'claude-settings.json') ([pscustomobject]@{
+            Version=1;Paths=[pscustomobject]@{ClaudeCommand=$fixtureBinary;ClaudeProfile=''}
+        })
         $savedSetup.Paths.CodexCommand = $fixtureBinary
         $savedSetup.Paths.CodexHome = Join-Path $app 'runtime\selected-codex-home'
         Write-PrivateJson $saved $savedSetup
+        Copy-Item -LiteralPath $binary -Destination (Join-Path $app 'bin\group-assistant.exe') -Force
         & (Join-Path $app 'Login-Codex.ps1') -StatusOnly
         Assert-Check (Test-Path -LiteralPath (Join-Path $savedSetup.Paths.CodexHome 'fixture-login-marker.txt')) '登录入口没有沿用保存的 Codex 路径和专用目录。'
         Assert-Check (@(Get-ChildItem -LiteralPath (Join-Path $app 'runtime') -Filter '.login-check-*').Count -eq 0) '登录检查临时文件未清理。'

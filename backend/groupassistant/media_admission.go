@@ -17,6 +17,7 @@ type mediaReservation struct {
 	service *Service
 	message *core.Message
 	task    *groupTask
+	limits  TaskLimits
 	claimed atomic.Bool
 }
 
@@ -35,7 +36,7 @@ func (s *Service) AdmitMedia(ctx context.Context, msg *core.Message, count int) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if count < 1 || count > 20 || len(msg.Content)+len(msg.ExtraContent) > 32<<10 {
+	if count < 1 || len(msg.Content)+len(msg.ExtraContent) > 32<<10 {
 		return nil, ErrInvalid
 	}
 	command, _, _ := strings.Cut(strings.TrimSpace(msg.Content), " ")
@@ -46,31 +47,22 @@ func (s *Service) AdmitMedia(ctx context.Context, msg *core.Message, count int) 
 		// Short commands do not consume attachments or a task slot.
 		return nil, nil
 	}
-	select {
-	case s.slots <- struct{}{}:
-	default:
-		return nil, ErrBusy
+	limits := s.groupLimits(id.Group)
+	if count > limits.Attachments {
+		return nil, ErrInvalid
 	}
-	task, taskCtx, err := s.addTask(ctx, id)
+	task, taskCtx, err := s.reserveTask(ctx, id, true)
 	if err != nil {
-		<-s.slots
 		return nil, err
 	}
-	select {
-	case s.mediaDownloads <- struct{}{}:
-	default:
-		s.finishTask(task)
-		<-s.slots
-		return nil, errMediaBusy
-	}
-	task.mu.Lock()
-	task.state = "downloading"
-	task.mu.Unlock()
-	reservation := &mediaReservation{service: s, message: msg, task: task}
+	reservation := &mediaReservation{service: s, message: msg, task: task, limits: limits}
 	var downloadOnce, closeOnce sync.Once
 	downloaded := func() {
 		downloadOnce.Do(func() {
+			s.tasksMu.Lock()
 			<-s.mediaDownloads
+			task.downloading = false
+			s.tasksMu.Unlock()
 			task.mu.Lock()
 			if !task.stopping {
 				task.state = "queued"
@@ -80,8 +72,8 @@ func (s *Service) AdmitMedia(ctx context.Context, msg *core.Message, count int) 
 	}
 	return &core.InboundMediaAdmission{
 		Context:  context.WithValue(taskCtx, mediaReservationKey{}, reservation),
-		MaxBytes: MaxFileBytes, Downloaded: downloaded,
-		Close: func() { closeOnce.Do(func() { downloaded(); s.finishTask(task); <-s.slots }) },
+		MaxBytes: int64(limits.AttachmentMiB) << 20, MaxCount: limits.Attachments, Downloaded: downloaded,
+		Close: func() { closeOnce.Do(func() { downloaded(); s.finishTask(task) }) },
 	}, nil
 }
 
@@ -93,4 +85,20 @@ func (s *Service) MediaFailure(err error) string {
 		return s.failure(err).Text
 	}
 	return s.T(core.MsgGroupMediaFailed)
+}
+
+func (s *Service) BusyReply(msg *core.Message) string {
+	s.accessMu.RLock()
+	defer s.accessMu.RUnlock()
+	if _, err := s.identity(msg); err != nil {
+		return ""
+	}
+	return s.T(core.MsgGroupBusy)
+}
+
+func (s *Service) AllowReservedControl(msg *core.Message) bool {
+	s.accessMu.RLock()
+	defer s.accessMu.RUnlock()
+	id, err := s.identity(msg)
+	return err == nil && id.User == s.store.admin
 }

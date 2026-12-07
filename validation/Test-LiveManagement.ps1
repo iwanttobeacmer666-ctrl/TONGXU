@@ -3,11 +3,14 @@ $ErrorActionPreference='Stop'
 $taskFixture=Join-Path $PSScriptRoot ('management-fixture-'+[guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path (Join-Path $taskFixture 'bin'),(Join-Path $taskFixture 'runtime') | Out-Null
 try {
-    foreach($name in @('Manage-GroupAssistant.ps1','Operator-Setup.ps1','Operator-Paths.ps1','Runtime-Paths.ps1')) {
+    foreach($name in @('Manage-GroupAssistant.ps1','Bot-Registry.ps1','Operator-Setup.ps1','Operator-Paths.ps1','Runtime-Paths.ps1')) {
         Copy-Item -LiteralPath (Join-Path $ProjectRoot $name) -Destination (Join-Path $taskFixture $name)
     }
     $taskExe=Join-Path $taskFixture 'bin\group-assistant.exe'
     Copy-Item -LiteralPath (Join-Path $ProjectRoot 'bin\group-assistant.exe') -Destination $taskExe
+    $taskBase=Get-Content -LiteralPath (Join-Path $ProjectRoot 'config.group-assistant.example.json') -Raw -Encoding UTF8|ConvertFrom-Json
+    $taskBase.Owner='owner';$taskBase.Groups=@('group');$taskBase.CodexHome=Join-Path $taskFixture 'runtime\codex-home'
+    [IO.File]::WriteAllText((Join-Path $taskFixture 'config.group-assistant.json'),($taskBase|ConvertTo-Json -Depth 10),[Text.UTF8Encoding]::new($false))
     $taskSettings=Join-Path $taskFixture 'runtime\operator-setup.json'
     $taskValue=@{ Version=1;Owner='owner';BotID='SYNTHETIC-BOT-NOT-FOR-DISPLAY';ProtectedSecret='SYNTHETIC-SECRET-NOT-FOR-DISPLAY';Groups=@(@{ID='group';Enabled=$true;Members=@()}) }
     [IO.File]::WriteAllText($taskSettings,($taskValue|ConvertTo-Json -Depth 10),[Text.UTF8Encoding]::new($false))

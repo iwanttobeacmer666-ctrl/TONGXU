@@ -1,16 +1,19 @@
 package groupassistant
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"github.com/chenhg5/cc-connect/core"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+
+	"github.com/chenhg5/cc-connect/core"
 )
 
 func (s *Store) register(id Identity) error {
@@ -60,15 +63,16 @@ type Snapshot struct {
 	Compact        bool
 	Report         func(Conversation) error
 	Progress       func(core.Event)
+	workspaceBytes int
 }
 
 // Snapshot gives native Codex a private working copy. A full shell can freely
 // edit this copy; persistent originals stay outside its permission profile.
 func (s *Store) Snapshot(id Identity, parent string) (*Snapshot, error) {
-	return s.snapshot(id, parent, nil, nil)
+	return s.snapshot(id, parent, nil, nil, nil, MaxFileBytes)
 }
 
-func (s *Store) snapshot(id Identity, parent string, selected []string, request *string) (*Snapshot, error) {
+func (s *Store) snapshot(id Identity, parent string, selected []string, request *string, uploads []string, workspaceBytes int) (*Snapshot, error) {
 	if !validIdentity(id) {
 		return nil, ErrDenied
 	}
@@ -79,7 +83,7 @@ func (s *Store) snapshot(id Identity, parent string, selected []string, request 
 	if e != nil {
 		return nil, e
 	}
-	snap := &Snapshot{Identity: id, Dir: dir, Entries: map[string]SnapshotEntry{}, Members: map[string]string{}}
+	snap := &Snapshot{Identity: id, Dir: dir, Entries: map[string]SnapshotEntry{}, Members: map[string]string{}, workspaceBytes: workspaceBytes}
 	ok := false
 	defer func() {
 		if !ok {
@@ -114,7 +118,7 @@ func (s *Store) snapshot(id Identity, parent string, selected []string, request 
 		if request != nil {
 			var named []string
 			for _, name := range names {
-				if strings.Contains(*request, name) {
+				if strings.Contains(*request, name) || (owner == id.User && slices.Contains(uploads, name)) {
 					named = append(named, name)
 				}
 			}
@@ -127,12 +131,12 @@ func (s *Store) snapshot(id Identity, parent string, selected []string, request 
 			}
 		}
 		for _, name := range names {
-			data, e := s.Read(id, FileRef{Owner: owner, Name: name})
+			data, e := s.read(id, FileRef{Owner: owner, Name: name}, workspaceBytes)
 			if e != nil {
 				return nil, e
 			}
 			total += len(data)
-			if total > MaxFileBytes || len(snap.Entries) >= 1000 {
+			if total > workspaceBytes || len(snap.Entries) >= 1000 {
 				return nil, ErrInvalid
 			}
 			logical := "mine/" + name
@@ -185,6 +189,7 @@ func (s *Store) Changes(snap *Snapshot) ([]Change, error) {
 	seen := map[string]bool{}
 	var changes []Change
 	total := 0
+	workspaceBytes := cmp.Or(snap.workspaceBytes, MaxFileBytes)
 	e = fs.WalkDir(r.FS(), ".", func(name string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -205,12 +210,12 @@ func (s *Store) Changes(snap *Snapshot) ([]Change, error) {
 		if d.IsDir() {
 			return nil
 		}
-		data, e := readLimited(r, name)
+		data, e := readUpTo(r, name, min(workspaceBytes, MaxStoredFileBytes))
 		if e != nil {
 			return e
 		}
 		total += len(data)
-		if total > MaxFileBytes || len(seen) >= 1000 {
+		if total > workspaceBytes || len(seen) >= 1000 {
 			return ErrInvalid
 		}
 		seen[name] = true
@@ -281,8 +286,12 @@ func (s *Store) Changes(snap *Snapshot) ([]Change, error) {
 	return changes, nil
 }
 func (s *Store) StageChange(id Identity, c Change) (*Pending, error) {
-	if len(c.Data) > MaxFileBytes {
+	return s.stageChange(id, c, MaxFileBytes)
+}
+
+func (s *Store) stageChange(id Identity, c Change, maxBytes int) (*Pending, error) {
+	if len(c.Data) > maxBytes {
 		return nil, ErrInvalid
 	}
-	return s.stage(id, c.Ref, c.Data, c.Delete, c.Expected)
+	return s.stage(id, c.Ref, c.Data, c.Delete, c.Expected, c.Expected == nil && !c.Delete)
 }

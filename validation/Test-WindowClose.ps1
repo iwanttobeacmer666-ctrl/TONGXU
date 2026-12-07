@@ -32,13 +32,13 @@ $taskCompiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.
 if ($LASTEXITCODE -ne 0) { throw 'Fixture compilation failed' }
 $taskProject = Join-Path $PSScriptRoot 'close-tests\CloseTests.csproj'
 # Only installed framework references are required; NuGet.Config has no sources.
-& 'D:\dotnet\dotnet.exe' restore $taskProject --configfile (Join-Path $taskRoot 'desktop\NuGet.Config') "-p:DesktopDirectory=$DesktopDirectory"
+& dotnet.exe restore $taskProject --configfile (Join-Path $taskRoot 'desktop\NuGet.Config') "-p:DesktopDirectory=$DesktopDirectory"
 if ($LASTEXITCODE -ne 0) { throw 'Offline close test restore failed' }
 $taskOutput = Join-Path $taskEvidence 'tests'
-& 'D:\dotnet\dotnet.exe' build $taskProject --no-restore -c Release "-p:DesktopDirectory=$DesktopDirectory" -o $taskOutput
+& dotnet.exe build $taskProject --no-restore -c Release "-p:DesktopDirectory=$DesktopDirectory" -o $taskOutput
 if ($LASTEXITCODE -ne 0) { throw 'Close test build failed' }
 $taskArguments = @((Join-Path $taskOutput 'CloseTests.dll'), $taskFixture)
 if ($BackendFile) { $taskArguments += [IO.Path]::GetFullPath($BackendFile) }
-& 'D:\dotnet\dotnet.exe' @taskArguments 2>&1 | Tee-Object -FilePath (Join-Path $taskEvidence 'result.txt')
+& dotnet.exe @taskArguments 2>&1 | Tee-Object -FilePath (Join-Path $taskEvidence 'result.txt')
 if ($LASTEXITCODE -ne 0) { throw "Close regression failed: $taskEvidence" }
 Write-Output "Close regression evidence: $taskEvidence"

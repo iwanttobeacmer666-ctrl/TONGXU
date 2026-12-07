@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -20,6 +21,7 @@ type Runner interface {
 }
 type NativeRunner struct {
 	Command, Home, WindowsSandbox, Model, Effort string
+	StateHome                                    string
 	ToolRoots, Hosts                             []string
 	Verified                                     bool
 	AutomaticRoutine                             bool
@@ -61,6 +63,15 @@ func (n *NativeRunner) agentOptions(snap *Snapshot) (map[string]any, error) {
 		}
 	}
 	args = append(args, "-c", "cli_auth_credentials_store=\"file\"")
+	// Account reuse must not inject one member/bot's generated memories into
+	// another thread. Only these worker processes opt out; no global config edit.
+	args = append(args, "-c", "features.memories=false", "-c", "memories.use_memories=false", "-c", "memories.generate_memories=false")
+	if n.StateHome != "" {
+		if !filepath.IsAbs(n.StateHome) {
+			return nil, ErrInvalid
+		}
+		args = append(args, "-c", "sqlite_home="+strconv.Quote(n.StateHome), "-c", "log_dir="+strconv.Quote(filepath.Join(n.StateHome, "logs")))
+	}
 	command := append([]string{n.Command}, args...)
 	model := snap.Settings.Model
 	if model == "" {

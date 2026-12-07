@@ -27,6 +27,9 @@ type groupTask struct {
 	events           []TaskEvent
 	sequence         uint64
 	ended            time.Time
+	order            uint64
+	downloading      bool // scheduling fields protected by Service.tasksMu
+	running          bool
 }
 
 var errMemberBusy = errors.New("member already has an unfinished task")
@@ -40,6 +43,10 @@ func (s *Service) LocalTaskCommand(ctx context.Context, id Identity, action, tas
 }
 
 func (s *Service) addTask(ctx context.Context, actor Identity) (*groupTask, context.Context, error) {
+	return s.reserveTask(ctx, actor, false)
+}
+
+func (s *Service) reserveTask(ctx context.Context, actor Identity, media bool) (*groupTask, context.Context, error) {
 	code, err := token()
 	if err != nil {
 		return nil, nil, err
@@ -56,21 +63,43 @@ func (s *Service) addTask(ctx context.Context, actor Identity) (*groupTask, cont
 			return nil, nil, ErrUnavailable
 		}
 	}
-	// The account and global queue are shared across groups. A stable ordinary
-	// user cannot bypass the personal limit by submitting in another group.
-	if actor.User != s.store.admin {
-		for _, existing := range s.tasks {
-			if existing.actor.User == actor.User {
-				return nil, nil, errMemberBusy
+	bot, local := s.limits.limits(actor.Group)
+	groupTasks, userTasks, localUserTasks, groupDownloads := 0, 0, 0, 0
+	for _, existing := range s.tasks {
+		if existing.actor.User == actor.User {
+			userTasks++
+			if existing.actor.Group == actor.Group {
+				localUserTasks++
+			}
+		}
+		if existing.actor.Group == actor.Group {
+			groupTasks++
+			if existing.downloading {
+				groupDownloads++
 			}
 		}
 	}
+	if len(s.slots) >= bot.Tasks || groupTasks >= local.Tasks {
+		return nil, nil, ErrBusy
+	}
+	if actor.User != s.store.admin && (userTasks >= bot.MemberTasks || localUserTasks >= local.MemberTasks) {
+		return nil, nil, errMemberBusy
+	}
+	if media && (len(s.mediaDownloads) >= bot.Downloads || groupDownloads >= local.Downloads) {
+		return nil, nil, errMediaBusy
+	}
 	ctx, cancel := context.WithCancel(ctx)
-	task := &groupTask{code: code, actor: actor, state: "queued", created: time.Now(), cancel: cancel, done: make(chan struct{})}
+	s.taskOrder++
+	task := &groupTask{code: code, actor: actor, order: s.taskOrder, state: "queued", created: time.Now(), cancel: cancel, done: make(chan struct{}), downloading: media}
 	if s.tasks == nil {
 		s.tasks = map[string]*groupTask{}
 	}
 	s.tasks[code] = task
+	s.slots <- struct{}{}
+	if media {
+		s.mediaDownloads <- struct{}{}
+		task.state = "downloading"
+	}
 	task.record("queued", "")
 	return task, ctx, nil
 }
@@ -100,6 +129,8 @@ func (s *Service) finishTask(task *groupTask) {
 		s.revocations[task.actor] = append(s.revocations[task.actor], task)
 	}
 	delete(s.tasks, task.code)
+	<-s.slots
+	s.wakeTasks()
 	s.recentTasks = append(s.recentTasks, task)
 	if len(s.recentTasks) > 50 {
 		s.recentTasks = s.recentTasks[len(s.recentTasks)-50:]
@@ -212,12 +243,12 @@ func (s *Service) taskCommand(ctx context.Context, id Identity, command, arg str
 	}
 }
 
-func (s *Service) adminSnapshot(id Identity, text string) (*Snapshot, error) {
+func (s *Service) adminSnapshot(id Identity, text string, uploads []string, workspaceBytes int) (*Snapshot, error) {
 	s.store.mu.Lock()
 	known := append([]string(nil), s.store.members[id.Group]...)
 	s.store.mu.Unlock()
 	for _, user := range s.memberIDs(id.Group) {
-		known = append(known, "wecom:"+user)
+		known = append(known, MemberPrincipal(user))
 	}
 	selected := []string{id.User, "public"}
 	seen := map[string]bool{id.User: true, "public": true}
@@ -230,5 +261,5 @@ func (s *Service) adminSnapshot(id Identity, text string) (*Snapshot, error) {
 			seen[owner] = true
 		}
 	}
-	return s.store.snapshot(id, s.cfg.WorkDir, selected, &text)
+	return s.store.snapshot(id, s.cfg.WorkDir, selected, &text, uploads, workspaceBytes)
 }

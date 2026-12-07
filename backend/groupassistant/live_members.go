@@ -19,6 +19,11 @@ func (s *Service) actorEnabled(id Identity) bool {
 	return rosterAllows(s.cfg.Groups, s.cfg.Members, s.store.admin, id)
 }
 
+// GroupEnabled reports the live roster state for optional group features.
+func (s *Service) GroupEnabled(group string) bool {
+	return s.actorEnabled(Identity{Group: group, User: s.store.admin})
+}
+
 func rosterAllows(groups []string, members map[string][]string, owner string, id Identity) bool {
 	for _, group := range groups {
 		if group != id.Group {
@@ -28,7 +33,7 @@ func rosterAllows(groups []string, members map[string][]string, owner string, id
 			return true
 		}
 		for _, user := range members[group] {
-			if id.User == "wecom:"+user {
+			if id.User == MemberPrincipal(user) {
 				return true
 			}
 		}
@@ -91,6 +96,12 @@ func (s *Service) applyRosterLocked(ctx context.Context, groups []string, member
 	}
 	seen := map[string]bool{}
 	for _, group := range groups {
+		if s.cfg.Platform == "qq" && qqAccount(group) != qqAccount(s.cfg.Owner) {
+			return nil, ErrInvalid
+		}
+		if (s.cfg.Platform == "feishu" || s.cfg.Platform == "dingtalk") && !ValidAppIdentity(group, s.cfg.Platform, appAccount(s.cfg.Owner)) {
+			return nil, ErrInvalid
+		}
 		if !validIdentity(Identity{Group: group, User: s.store.admin}) || seen[group] {
 			return nil, ErrInvalid
 		}
@@ -192,7 +203,7 @@ func waitRevokedTasks(ctx context.Context, stopped []*groupTask) error {
 func (s *Service) MemberCleanupReady(group, user string) bool {
 	s.tasksMu.Lock()
 	defer s.tasksMu.Unlock()
-	id := Identity{Group: group, User: "wecom:" + user}
+	id := Identity{Group: group, User: MemberPrincipal(user)}
 	for _, task := range s.revocations[id] {
 		select {
 		case <-task.done:
@@ -231,7 +242,7 @@ func (s *Service) RetryMemberCleanup(ctx context.Context, group, user string) er
 	s.tasksMu.Lock()
 	defer s.tasksMu.Unlock()
 	for id, tasks := range s.revocations {
-		if id.Group != group || user != "" && id.User != "wecom:"+user {
+		if id.Group != group || user != "" && id.User != MemberPrincipal(user) {
 			continue
 		}
 		for _, task := range tasks {
@@ -243,7 +254,7 @@ func (s *Service) RetryMemberCleanup(ctx context.Context, group, user string) er
 		}
 	}
 	for id := range s.revocations {
-		if id.Group == group && (user == "" || id.User == "wecom:"+user) {
+		if id.Group == group && (user == "" || id.User == MemberPrincipal(user)) {
 			delete(s.revocations, id)
 		}
 	}

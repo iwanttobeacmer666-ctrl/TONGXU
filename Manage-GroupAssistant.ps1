@@ -1,7 +1,8 @@
-﻿$ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'Operator-Setup.ps1')
+﻿param([string]$InstanceID='legacy')
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'Bot-Registry.ps1')
 $taskManageBinary = Join-Path $PSScriptRoot 'bin\group-assistant.exe'
-$taskManageSettings = Join-Path (Get-OperatorRuntime $PSScriptRoot) 'operator-setup.json'
+$taskManageSettings = (Get-BotContext $PSScriptRoot $InstanceID).Settings
 if (-not (Test-Path -LiteralPath $taskManageBinary -PathType Leaf)) { throw '请先构建同序。' }
 if (-not (Test-Path -LiteralPath $taskManageSettings -PathType Leaf)) { throw '请先用 Start-GroupAssistant.ps1 完成首次配置。' }
 

@@ -79,6 +79,10 @@ func saveManagedRoster(path string, raw map[string]json.RawMessage, owner string
 // All actions remain behind the same-user/restricted-token checks in the local
 // named pipe. No arbitrary JSON settings, file paths or commands are accepted.
 func (m *operatorManager) handleExtended(ctx context.Context, req manageRequest, raw map[string]json.RawMessage, owner string, original []groupRecord, out *manageReply) bool {
+	if req.Action == "limits-get" || req.Action == "limits-save" {
+		m.handleTaskLimits(req, raw, owner, original, out)
+		return true
+	}
 	if isFileManagementAction(req.Action) {
 		m.handleFileManagement(ctx, req, owner, original, out)
 		return true
@@ -103,7 +107,7 @@ func (m *operatorManager) handleExtended(ctx context.Context, req manageRequest,
 			groupIndex = i
 		}
 	}
-	admin := "wecom:" + owner
+	admin := groupassistant.MemberPrincipal(owner)
 	if req.Action == "tasks" || req.Action == "task-detail" || req.Action == "stop" {
 		return m.handleTaskRead(ctx, req, admin, groupIndex, out)
 	}
@@ -189,7 +193,7 @@ func (m *operatorManager) handleDocumentRead(ctx context.Context, req manageRequ
 		return true
 	}
 	if target != "public" {
-		target = "wecom:" + target
+		target = groupassistant.MemberPrincipal(target)
 	}
 	result, err := m.service.AdminDocumentsContext(ctx, admin, req.Group, target, req.Action, req.Name, req.Confirm, req.FileVersion, req.Offset, req.Limit, out.Version)
 	if err != nil {
@@ -220,7 +224,7 @@ func (m *operatorManager) handleMemberDelete(ctx context.Context, req manageRequ
 					out.Message = "请先停用成员，并确认清理完成。"
 					return true
 				}
-				actors = append(actors, groupassistant.Identity{Group: group.ID, User: "wecom:" + user.ID})
+				actors = append(actors, groupassistant.Identity{Group: group.ID, User: groupassistant.MemberPrincipal(user.ID)})
 			}
 		}
 	}
@@ -243,7 +247,7 @@ func (m *operatorManager) handleMemberDelete(ctx context.Context, req manageRequ
 	}
 	matches := func(group, user string) bool {
 		for _, id := range actors {
-			if id.Group == group && id.User == "wecom:"+user {
+			if id.Group == group && id.User == groupassistant.MemberPrincipal(user) {
 				return true
 			}
 		}

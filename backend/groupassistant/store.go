@@ -25,6 +25,7 @@ var (
 )
 
 const MaxFileBytes = 8 << 20
+const MaxStoredFileBytes = 16 << 20
 
 // Identity must come from the authenticated platform callback, never model output.
 type Identity struct{ Group, User string }
@@ -134,7 +135,7 @@ func (s *Store) scoped(id Identity, ref FileRef, write bool) (*os.Root, string, 
 	}
 	return r, name, nil
 }
-func readLimited(r *os.Root, name string) ([]byte, error) {
+func readUpTo(r *os.Root, name string, maxBytes int) ([]byte, error) {
 	f, err := r.Open(name)
 	if err != nil {
 		return nil, err
@@ -144,16 +145,20 @@ func readLimited(r *os.Root, name string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !st.Mode().IsRegular() || st.Size() > MaxFileBytes {
+	if !st.Mode().IsRegular() || st.Size() > int64(maxBytes) {
 		return nil, ErrInvalid
 	}
-	data, err := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
-	if err == nil && len(data) > MaxFileBytes {
+	data, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)+1))
+	if err == nil && len(data) > maxBytes {
 		err = ErrInvalid
 	}
 	return data, err
 }
 func (s *Store) Read(id Identity, ref FileRef) ([]byte, error) {
+	return s.read(id, ref, MaxFileBytes)
+}
+
+func (s *Store) read(id Identity, ref FileRef, maxBytes int) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r, name, err := s.scoped(id, ref, false)
@@ -161,7 +166,7 @@ func (s *Store) Read(id Identity, ref FileRef) ([]byte, error) {
 		return nil, err
 	}
 	defer r.Close()
-	return readLimited(r, name)
+	return readUpTo(r, name, min(maxBytes, MaxStoredFileBytes))
 }
 func (s *Store) List(id Identity, owner string) ([]string, error) {
 	s.mu.Lock()
@@ -220,15 +225,19 @@ func (s *Store) prune() {
 // Put creates a new file immediately. Replacing an existing file only stages a
 // single-use, actor-bound confirmation. It never silently truncates a file.
 func (s *Store) Put(id Identity, ref FileRef, data []byte) (*Pending, error) {
-	if len(data) > MaxFileBytes {
+	return s.put(id, ref, data, MaxFileBytes)
+}
+
+func (s *Store) put(id Identity, ref FileRef, data []byte, maxBytes int) (*Pending, error) {
+	if len(data) > min(maxBytes, MaxStoredFileBytes) {
 		return nil, ErrInvalid
 	}
-	return s.stage(id, ref, data, false, nil)
+	return s.stage(id, ref, data, false, nil, false)
 }
 func (s *Store) Delete(id Identity, ref FileRef) (*Pending, error) {
-	return s.stage(id, ref, nil, true, nil)
+	return s.stage(id, ref, nil, true, nil, false)
 }
-func (s *Store) stage(id Identity, ref FileRef, data []byte, del bool, expected *[32]byte) (*Pending, error) {
+func (s *Store) stage(id Identity, ref FileRef, data []byte, del bool, expected *[32]byte, expectAbsent bool) (*Pending, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.prune()
@@ -237,7 +246,10 @@ func (s *Store) stage(id Identity, ref FileRef, data []byte, del bool, expected 
 		return nil, err
 	}
 	defer r.Close()
-	before, err := readLimited(r, name)
+	before, err := readUpTo(r, name, MaxStoredFileBytes)
+	if expectAbsent && !errors.Is(err, fs.ErrNotExist) {
+		return nil, ErrChanged
+	}
 	if expected != nil && (err != nil || sha256.Sum256(before) != *expected) {
 		return nil, ErrChanged
 	}
@@ -290,7 +302,7 @@ func (s *Store) Confirm(id Identity, t string) error {
 		return err
 	}
 	defer r.Close()
-	before, err := readLimited(r, name)
+	before, err := readUpTo(r, name, MaxStoredFileBytes)
 	if err != nil || sha256.Sum256(before) != p.before {
 		return ErrChanged
 	}

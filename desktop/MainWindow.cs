@@ -13,7 +13,7 @@ namespace Tongxu.Desktop;
 
 public partial class MainWindow : Window
 {
-    internal readonly LocalClient Client;
+    internal LocalClient Client;
     readonly SemaphoreSlim _work = new(1, 1);
     readonly DispatcherTimer _poll = new() { Interval = TimeSpan.FromSeconds(3) };
     readonly ContentControl _content = new(); readonly TextBlock _notice = new() { Text = Localization.T("正在读取本地状态…") };
@@ -23,7 +23,9 @@ public partial class MainWindow : Window
     readonly TextBlock _brandLabel;
     internal readonly Grid Surface = new();
     JsonNode? _roster, _settings, _status; string _version = "", _owner = ""; bool _online, _serviceKnown, _ready, _closing;
-    Task<JsonNode>? _launcher; bool _commandPending;
+    readonly Dictionary<string, Task<JsonNode>> _launchers = [];
+    Task<JsonNode>? _launcher { get => _launchers.GetValueOrDefault(Client.InstanceID); set { if (value != null) _launchers[Client.InstanceID] = value; } }
+    bool _commandPending;
     internal bool IsVerification
     {
         get; set;
@@ -58,6 +60,10 @@ public partial class MainWindow : Window
         identity.Children.Add(_brandLabel);
         brand.Children.Add(identity);
         brand.Children.Add(T("工作台", 11, false, true));
+        brand.Children.Add(T("当前机器人", 12, false, true));
+        _botSelector = new ComboBox { MinWidth = 130, MaxWidth = 180 };
+        _botSelector.SelectionChanged += async (_, _) => { if (!_botsChanging && _ready) await SelectBotFromUIAsync(Selected(_botSelector)); };
+        brand.Children.Add(_botSelector);
         side.Children.Add(brand);
         _nav.Margin = new Thickness(16, 0, 16, 0);
         ScrollViewer.SetHorizontalScrollBarVisibility(_nav, ScrollBarVisibility.Disabled);
@@ -112,6 +118,7 @@ public partial class MainWindow : Window
     {
         await RefreshAsync(true);
         _ready = true;
+        if (!IsVerification) await PromptInitialBotNameAsync();
     }
     internal async Task NavigateAsync(int index)
     {
@@ -145,6 +152,18 @@ public partial class MainWindow : Window
     }
     async Task RefreshCoreAsync(bool force)
     {
+        if (_botRecords.Count == 0 || force && _nav.SelectedIndex == 0) await RefreshBotRegistryAsync();
+        if (_botRecords.Count == 0)
+        {
+            _settings = _status = _roster = null;
+            _online = _serviceKnown = false;
+            _owner = _version = "";
+            UpdateConnection();
+            UpdateSettingsView();
+            Notice("还没有机器人。请添加或恢复机器人。");
+            await RecoverCodexAsync(force);
+            return;
+        }
         var wasOnline = _online;
         var wasKnown = _serviceKnown;
         var status = await Client.SendAsync(new()
@@ -178,6 +197,7 @@ public partial class MainWindow : Window
             }
         }
         UpdateConnection();
+        if (_nav.SelectedIndex == 0) await RefreshBotStatusesAsync();
         if (_nav.SelectedIndex == 3 && _online)
             await RefreshTasksAsync();
         if (_nav.SelectedIndex == 3 && !_online)
@@ -190,6 +210,7 @@ public partial class MainWindow : Window
             Notice(roster.S("Message"), true);
         else if (!_ready || !wasKnown || wasOnline != _online)
             Notice(_online ? Localization.T("已连接本地服务。") : Localization.T("服务未运行；群与成员可离线保存，下次启动生效。"));
+        await RecoverCodexAsync(force);
     }
     async Task RunAsync(Func<Task> action, string? busy = null)
     {

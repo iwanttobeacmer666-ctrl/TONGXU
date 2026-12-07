@@ -47,11 +47,11 @@ func documentTarget(owner string, groups []groupRecord, group, user string) (str
 			return user, true
 		}
 		if user == owner {
-			return "wecom:" + user, true
+			return groupassistant.MemberPrincipal(user), true
 		}
 		for _, member := range g.Members {
 			if member.ID == user {
-				return "wecom:" + user, true
+				return groupassistant.MemberPrincipal(user), true
 			}
 		}
 	}
@@ -107,7 +107,7 @@ func (m *operatorManager) handleFileManagement(ctx context.Context, req manageRe
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	admin := "wecom:" + owner
+	admin := groupassistant.MemberPrincipal(owner)
 	var view groupassistant.FileOperationView
 	var err error
 	switch req.Action {

@@ -8,9 +8,10 @@ $taskWork = Join-Path $PSScriptRoot ('build-' + [guid]::NewGuid().ToString('N'))
 $taskPayload = Join-Path $taskWork 'payload'
 New-Item -ItemType Directory -Path $taskPayload,$taskOutput -Force | Out-Null
 $taskFiles = @(
- 'Desktop-Operator.ps1','Operator-Setup.ps1','Operator-Paths.ps1','Runtime-Paths.ps1',
+ 'Desktop-Operator.ps1','Bot-Registry.ps1','Operator-Setup.ps1','Operator-Paths.ps1','Runtime-Paths.ps1',
  'Start-GroupAssistant.ps1','Login-Codex.ps1','Configure-GroupAssistant.ps1','Manage-GroupAssistant.ps1',
  'Install-Update.ps1',
+ 'Test-AppBot.ps1','Test-QQ.ps1',
  'bin\group-assistant.exe','bin\desktop\tongxu.exe','bin\desktop\tongxu.dll',
  'bin\desktop\tongxu.deps.json','bin\desktop\tongxu.runtimeconfig.json'
 )
@@ -25,7 +26,7 @@ foreach ($taskRelative in $taskFiles) {
 }
 # Explicit public template, never the current deployment's config or runtime.
 $taskTemplate = Join-Path $taskRoot 'config.group-assistant.example.json'
-if (-not (Test-Path -LiteralPath $taskTemplate -PathType Leaf)) { $taskTemplate = Join-Path (Split-Path $taskRoot -Parent) 'TONGXU-public\config.group-assistant.example.json' }
+if (-not (Test-Path -LiteralPath $taskTemplate -PathType Leaf)) { throw 'Sanitized local release template missing.' }
 $taskConfig = Get-Content -LiteralPath $taskTemplate -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($taskConfig.Owner -cne 'YOUR_USER_ID' -or @($taskConfig.Groups).Count -ne 1 -or $taskConfig.Groups[0] -cne 'YOUR_GROUP_ID') { throw 'Public configuration template is not sanitized.' }
 $taskConfig.CodexCommand = ''
@@ -50,7 +51,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $taskZip = Join-Path $taskOutput ('Tongxu-' + $taskAppVersion + '-win-x64.zip')
 if (Test-Path -LiteralPath $taskZip) { throw 'Release bundle already exists; choose a new output directory to avoid overwriting a prepared release.' }
 [IO.Compression.ZipFile]::CreateFromDirectory($taskPayload, $taskZip, [IO.Compression.CompressionLevel]::Optimal, $false)
-$taskExe = Join-Path $taskOutput 'TONGXU-Setup-1.0.0.exe'
+$taskExe = Join-Path $taskOutput 'TONGXU-Setup-2.0.0.exe'
 & $taskCompiler /nologo /target:winexe /platform:x64 /optimize+ "/out:$taskExe" "/win32manifest:$(Join-Path $PSScriptRoot 'setup.manifest')" "/win32icon:$(Join-Path $taskRoot 'desktop\Assets\tongxu.ico')" /reference:System.dll /reference:System.Core.dll /reference:System.Net.Http.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll /reference:System.Web.Extensions.dll "/resource:$(Join-Path $taskRoot 'desktop\Assets\tongxu.ico'),tongxu.ico" (Join-Path $PSScriptRoot 'Setup.cs') (Join-Path $PSScriptRoot 'OnlineRelease.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Setup compilation failed.' }
 Copy-Item -LiteralPath $taskManifestPath -Destination (Join-Path $taskOutput 'payload-files.json') -Force

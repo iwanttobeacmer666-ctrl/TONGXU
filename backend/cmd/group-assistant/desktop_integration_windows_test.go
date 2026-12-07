@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"os"
 	"os/exec"
@@ -20,8 +22,31 @@ import (
 // Only compiled into tests. The desktop fixture invokes this same executable
 // as its trusted broker; production binaries never contain the fixture mode.
 func TestMain(m *testing.M) {
+	if strings.EqualFold(filepath.Base(os.Args[0]), "wecom-cli.exe") {
+		if err := desktopFixtureWeComCLI(os.Args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	if len(os.Args) == 2 && os.Args[1] == "-wecom-chat-models" {
+		marker, _ := os.ReadFile(".desktop-test-fixture")
+		if string(marker) != "group-assistant-isolated-fixture-v1" {
+			os.Exit(1)
+		}
+		fmt.Fprintln(os.Stderr, "synthetic app-server startup diagnostic")
+		fmt.Println(`{"Success":true,"Models":[{"model":"fixture-reply","displayName":"Fixture Reply","defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"}]}]}`)
+		os.Exit(0)
+	}
+	if len(os.Args) == 3 && os.Args[1] == "-bind-platform" {
+		if err := desktopFixtureBinding(os.Args[2]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	for _, arg := range os.Args[1:] {
-		if arg == "-manage-local" || arg == "-check" || arg == "-check-local-client" {
+		if arg == "-manage-local" || arg == "-check" || arg == "-check-local-client" || arg == "-wecom-chat-groups" {
 			if err := run(); err != nil {
 				fmt.Fprintln(os.Stderr, "isolated broker rejected request")
 				os.Exit(1)
@@ -30,6 +55,84 @@ func TestMain(m *testing.M) {
 		}
 	}
 	os.Exit(m.Run())
+}
+
+func desktopFixtureWeComCLI(args []string) error {
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	root := filepath.Dir(filepath.Dir(executable))
+	marker, _ := os.ReadFile(filepath.Join(root, ".desktop-test-fixture"))
+	auth := os.Getenv("WECOM_CLI_CONFIG_DIR")
+	relative, err := filepath.Rel(root, auth)
+	if string(marker) != "group-assistant-isolated-fixture-v1" || err != nil || !strings.HasPrefix(relative, "runtime"+string(filepath.Separator)) {
+		return fmt.Errorf("CLI fixture requires isolated authorization")
+	}
+	if len(args) == 6 && strings.Join(args[:5], " ") == "auth init --noninteractive --no-browser --output-qrcode" {
+		file, err := os.Create(args[5])
+		if err != nil {
+			return err
+		}
+		if err := png.Encode(file, image.NewGray(image.Rect(0, 0, 24, 24))); err != nil {
+			file.Close()
+			return err
+		}
+		if err := file.Close(); err != nil {
+			return err
+		}
+		time.Sleep(1200 * time.Millisecond)
+		return os.MkdirAll(auth, 0700)
+	}
+	if len(args) != 5 || args[0] != "chat" || args[2] != "list" || args[3] != "--json" {
+		return fmt.Errorf("unexpected WeCom CLI arguments")
+	}
+	switch args[1] {
+	case "groups":
+		fmt.Println(`{"chats":[{"chat_id":"reader-a","chat_name":"Testing"},{"chat_id":"reader-b","chat_name":"Project"}]}`)
+	case "messages":
+		fmt.Println(`{"messages":[]}`)
+	default:
+		return fmt.Errorf("unexpected WeCom resource")
+	}
+	return nil
+}
+
+func desktopFixtureBinding(platform string) error {
+	marker, err := os.ReadFile(".desktop-test-fixture")
+	if err != nil || string(marker) != "group-assistant-isolated-fixture-v1" {
+		return fmt.Errorf("binding fixture requires an isolated project")
+	}
+	account, code := os.Getenv("CC_GROUP_BOT_ID"), os.Getenv("CC_GROUP_BIND_CODE")
+	if os.Getenv("CC_GROUP_BOT_SECRET") != "synthetic-binding-secret" || len(code) != 8 ||
+		(platform == "dingtalk" && os.Getenv("CC_GROUP_ROBOT_CODE") != "binding_robot") {
+		return fmt.Errorf("binding fixture received incorrect parameters")
+	}
+	prefix := ""
+	if platform != "wecom" {
+		prefix = platform + ":" + account + ":"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	msg := &core.Message{Platform: platform, ChatName: "binding fixture", UserID: prefix + "binding-owner", ChannelID: prefix + "binding-group", Content: "/bind " + code}
+	p := &bindingTestPlatform{state: "connected", onStart: func(h core.MessageHandler) { h(nil, msg) }}
+	encoder := json.NewEncoder(os.Stdout)
+	var onReady func() error
+	if (platform == "dingtalk" || platform == "feishu") && os.Getenv("CC_GROUP_BIND_REPORT_READY") == "1" {
+		onReady = func() error {
+			if err := encoder.Encode(struct{ Ready bool }{true}); err != nil {
+				return err
+			}
+			p.guarded(ctx, p, msg)
+			return nil
+		}
+	}
+	result, err := serveBindingProbe(ctx, p, platform, code, onReady)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(os.Stderr, "synthetic binding connection diagnostic")
+	return encoder.Encode(result)
 }
 
 type desktopFixtureRunner struct{ started chan struct{} }
@@ -138,13 +241,13 @@ func TestDesktopFrontendIsolatedIntegration(t *testing.T) {
 		t.Fatal("evidence directory required")
 	}
 	root := t.TempDir()
-	for _, dir := range []string{"bin", "runtime", "WORK/files", "WORK/tmp", "WORK/software", "WORK/state", "runtime/codex-home"} {
+	for _, dir := range []string{"bin", "tools", "runtime", "WORK/files", "WORK/tmp", "WORK/software", "WORK/state", "runtime/codex-home"} {
 		if err := os.MkdirAll(filepath.Join(root, dir), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	project := filepath.Clean(filepath.Join("..", "..", ".."))
-	for _, name := range []string{"Desktop-Operator.ps1", "Operator-Setup.ps1", "Operator-Paths.ps1", "Runtime-Paths.ps1"} {
+	for _, name := range []string{"Desktop-Operator.ps1", "Bot-Registry.ps1", "Operator-Setup.ps1", "Operator-Paths.ps1", "Runtime-Paths.ps1"} {
 		data, err := os.ReadFile(filepath.Join(project, name))
 		if err != nil {
 			t.Fatal(err)
@@ -171,6 +274,9 @@ func TestDesktopFrontendIsolatedIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err = to.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Link(binary, filepath.Join(root, "tools", "wecom-cli.exe")); err != nil {
 		t.Fatal(err)
 	}
 	paths := map[string]string{"DataDir": filepath.Join(root, "WORK", "files"), "WorkDir": filepath.Join(root, "WORK", "tmp"), "SoftwareDir": filepath.Join(root, "WORK", "software"), "StateDir": filepath.Join(root, "WORK", "state"), "CodexHome": filepath.Join(root, "runtime", "codex-home"), "CodexCommand": binary}
@@ -216,14 +322,16 @@ func TestDesktopFrontendIsolatedIntegration(t *testing.T) {
 	}()
 	scanner := bufio.NewScanner(stdout)
 	ready := false
+	var startupOutput []string
 	for scanner.Scan() {
 		if scanner.Text() == "desktop-fixture-ready" {
 			ready = true
 			break
 		}
+		startupOutput = append(startupOutput, scanner.Text())
 	}
 	if !ready {
-		t.Fatal("fixture did not start", serverErrors.String())
+		t.Fatal("fixture did not start", strings.Join(startupOutput, "\n"), serverErrors.String())
 	}
 	go func() {
 		for scanner.Scan() {

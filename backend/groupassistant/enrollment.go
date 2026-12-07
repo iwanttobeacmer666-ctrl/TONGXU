@@ -16,7 +16,7 @@ func ValidateMembers(owner string, groups []string, members map[string][]string)
 		seen := map[string]bool{}
 		for _, user := range users {
 			if user != strings.TrimSpace(user) || user == "" || user == owner || len(user) > 250 ||
-				strings.ContainsAny(user, "\x00\r\n") || strings.HasPrefix(user, "wecom:") || strings.HasPrefix(user, "YOUR_") || seen[user] {
+				strings.ContainsAny(user, "\x00\r\n") || strings.HasPrefix(user, "wecom:") || strings.HasPrefix(user, "YOUR_") || seen[user] || !validEnrollmentScope(group, user) {
 				return ErrInvalid
 			}
 			seen[user] = true

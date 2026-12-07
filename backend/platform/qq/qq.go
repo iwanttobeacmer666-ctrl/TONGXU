@@ -38,9 +38,23 @@ type Platform struct {
 	echoCh                sync.Map // echo -> chan json.RawMessage
 	cancel                context.CancelFunc
 	selfID                int64
+	guarded               bool
+	accountID             string
+	mediaGuard            core.InboundMediaGuard
+	mediaHandler          func(context.Context, core.Platform, *core.Message)
+	ctx                   context.Context
+	lifecycleMu           sync.Mutex
+	stopped               bool
+	workers               sync.WaitGroup
+	readers               sync.WaitGroup
+	status                string
+	connectedAt           time.Time
+	inboundSlots          chan struct{}
+	pendingFiles          map[string]pendingQQFile
+	mediaClient           *http.Client
 	dedup                 core.MessageDedup
 	groupNameCache        sync.Map // groupID -> group name
-	httpURL            string   // OneBot HTTP API URL, e.g. "http://127.0.0.1:3000"
+	httpURL               string   // OneBot HTTP API URL, e.g. "http://127.0.0.1:3000"
 }
 
 func New(opts map[string]any) (core.Platform, error) {
@@ -56,19 +70,36 @@ func New(opts map[string]any) (core.Platform, error) {
 
 	httpURL, _ := opts["http_url"].(string)
 	httpURL = strings.TrimRight(httpURL, "/")
+	guarded, _ := opts["group_assistant"].(bool)
+	accountID, _ := opts["account_id"].(string)
+	if guarded {
+		if !positiveID(accountID) || token == "" || strings.ContainsAny(token, "\r\n") {
+			return nil, fmt.Errorf("qq: configure account and gateway token")
+		}
+		if !localGateway(wsURL, true) || httpURL != "" {
+			return nil, fmt.Errorf("qq: guarded mode requires a loopback WebSocket gateway without HTTP fallback")
+		}
+	}
 
 	return &Platform{
 		wsURL:                 wsURL,
 		token:                 token,
 		allowFrom:             allowFrom,
 		shareSessionInChannel: shareSessionInChannel,
-		httpURL:            httpURL,
+		httpURL:               httpURL,
+		guarded:               guarded, accountID: accountID,
 	}, nil
 }
 
 func (p *Platform) Name() string { return "qq" }
 
 func (p *Platform) Start(handler core.MessageHandler) error {
+	if p.guarded {
+		return p.startGuarded(handler)
+	}
+	if p.mediaGuard != nil {
+		return fmt.Errorf("qq: media admission requires guarded group mode")
+	}
 	p.handler = handler
 
 	header := http.Header{}
@@ -170,6 +201,10 @@ func (p *Platform) reconnect() {
 }
 
 func (p *Platform) handleMessage(payload map[string]any) {
+	if p.guarded {
+		p.handleGuardedMessage(payload)
+		return
+	}
 	msgType, _ := payload["message_type"].(string)
 	userID := jsonInt64(payload, "user_id")
 	groupID := jsonInt64(payload, "group_id")
@@ -450,17 +485,17 @@ func (p *Platform) Send(ctx context.Context, replyCtx any, content string) error
 	}
 
 	params := map[string]any{
-		"message": content,
+		"message": []map[string]any{{"type": "text", "data": map[string]any{"text": content}}},
 	}
 
 	if rctx.messageType == "group" {
 		params["group_id"] = rctx.groupID
-		_, err := p.callAPI("send_group_msg", params)
+		_, err := p.callAPIContext(ctx, "send_group_msg", params)
 		return err
 	}
 
 	params["user_id"] = rctx.userID
-	_, err := p.callAPI("send_private_msg", params)
+	_, err := p.callAPIContext(ctx, "send_private_msg", params)
 	return err
 }
 
@@ -501,6 +536,9 @@ func (p *Platform) SendImage(ctx context.Context, replyCtx any, img core.ImageAt
 var _ core.ImageSender = (*Platform)(nil)
 
 func (p *Platform) Stop() error {
+	if p.guarded {
+		return p.stopGuarded()
+	}
 	if p.cancel != nil {
 		p.cancel()
 	}
@@ -534,6 +572,13 @@ func (p *Platform) resolveGroupName(groupID int64) string {
 // ── OneBot API call via WebSocket ───────────────────────────────
 
 func (p *Platform) callAPI(action string, params map[string]any) (map[string]any, error) {
+	return p.callAPIContext(context.Background(), action, params)
+}
+
+func (p *Platform) callAPIContext(ctx context.Context, action string, params map[string]any) (map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	seq := p.echoSeq.Add(1)
 	echo := strconv.FormatInt(seq, 10)
 
@@ -555,13 +600,20 @@ func (p *Platform) callAPI(action string, params map[string]any) (map[string]any
 	}
 
 	p.mu.Lock()
-	err = p.conn.WriteMessage(websocket.TextMessage, data)
+	if p.conn == nil || p.guarded && p.status != "connected" {
+		err = fmt.Errorf("gateway disconnected")
+	} else {
+		_ = p.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		err = p.conn.WriteMessage(websocket.TextMessage, data)
+	}
 	p.mu.Unlock()
 	if err != nil {
 		return nil, fmt.Errorf("qq: ws write: %w", err)
 	}
 
 	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	case raw := <-ch:
 		var resp struct {
 			Status  string          `json:"status"`
@@ -571,7 +623,7 @@ func (p *Platform) callAPI(action string, params map[string]any) (map[string]any
 		if json.Unmarshal(raw, &resp) != nil {
 			return nil, fmt.Errorf("qq: invalid API response")
 		}
-		if resp.RetCode != 0 {
+		if resp.RetCode != 0 || p.guarded && resp.Status != "ok" {
 			return nil, fmt.Errorf("qq: API %s failed (retcode=%d)", action, resp.RetCode)
 		}
 		var result map[string]any
@@ -767,7 +819,9 @@ func (p *Platform) SendFile(ctx context.Context, replyCtx any, file core.FileAtt
 	b64data := "base64://" + base64.StdEncoding.EncodeToString(file.Data)
 
 	// Pick API caller: prefer HTTP for large payloads, fall back to WebSocket.
-	call := p.callAPI
+	call := func(action string, params map[string]any) (map[string]any, error) {
+		return p.callAPIContext(ctx, action, params)
+	}
 	if p.httpURL != "" {
 		call = p.callHTTPAPI
 	}

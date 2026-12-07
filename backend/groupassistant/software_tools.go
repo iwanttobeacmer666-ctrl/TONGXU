@@ -13,6 +13,8 @@ import (
 	"github.com/chenhg5/cc-connect/core"
 )
 
+const noSoftwareEcosystem = "none"
+
 var pythonPackage = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}(==[A-Za-z0-9][A-Za-z0-9._+-]{0,79})?$`)
 var nodePackage = regexp.MustCompile(`^(?:@[a-z0-9._-]+/)?[a-z0-9][a-z0-9._-]{0,79}(?:@[0-9][A-Za-z0-9._+-]{0,79})?$`)
 var softwareID = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -45,6 +47,9 @@ func (c *ControlTools) manageSoftware(ctx context.Context, raw json.RawMessage) 
 	var args struct{ Action, Ecosystem, Package, ID string }
 	if err := decodeControlArgs(raw, &args); err != nil {
 		return "", err
+	}
+	if args.Ecosystem == noSoftwareEcosystem {
+		args.Ecosystem = ""
 	}
 	switch args.Action {
 	case "list":

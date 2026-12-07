@@ -50,16 +50,18 @@ type WSPlatform struct {
 const (
 	wsAckTimeout      = 5 * time.Second
 	wsMediaAckTimeout = 30 * time.Second
+	wsReplyWindow     = 5 * time.Minute
 )
 
 var errWSAckTimeout = errors.New("wecom-ws: ack timeout")
 
 // wsReplyContext holds the context needed to reply to a specific message.
 type wsReplyContext struct {
-	reqID    string // req_id from headers of aibot_msg_callback
-	chatID   string // chatid for aibot_send_msg
-	chatType string // chattype: "single" or "group"
-	userID   string // from.userid
+	reqID      string // req_id from headers of aibot_msg_callback
+	chatID     string // chatid for aibot_send_msg
+	chatType   string // chattype: "single" or "group"
+	userID     string // from.userid
+	receivedAt time.Time
 }
 
 // --- WebSocket protocol frame types (matching official SDK) ---
@@ -341,8 +343,8 @@ func (p *WSPlatform) handleFrame(frame wsFrame) {
 		default:
 			var ackErr error
 			if frame.ErrCode != nil && *frame.ErrCode != 0 {
-				ackErr = fmt.Errorf("wecom-ws: ack error: errcode=%d errmsg=%s", *frame.ErrCode, frame.ErrMsg)
-				slog.Warn("wecom-ws: reply/send ack error", "req_id", reqID, "errcode", *frame.ErrCode, "errmsg", frame.ErrMsg)
+				ackErr = &core.DeliveryRejection{Code: fmt.Sprint(*frame.ErrCode)}
+				slog.Warn("wecom-ws: reply/send ack error", "errcode", *frame.ErrCode)
 			} else {
 				slog.Debug("wecom-ws: reply/send ack ok", "req_id", reqID)
 			}
@@ -411,10 +413,15 @@ func (p *WSPlatform) handleMsgCallback(frame wsFrame) {
 		return
 	}
 
+	receivedAt := time.Now()
 	if body.CreateTime > 0 {
-		if core.IsOldMessage(time.Unix(body.CreateTime, 0)) {
+		createdAt := time.Unix(body.CreateTime, 0)
+		if core.IsOldMessage(createdAt) {
 			slog.Debug("wecom-ws: ignoring old message", "create_time", body.CreateTime)
 			return
+		}
+		if createdAt.Before(receivedAt) {
+			receivedAt = createdAt
 		}
 	}
 
@@ -423,14 +430,20 @@ func (p *WSPlatform) handleMsgCallback(frame wsFrame) {
 		chatID = body.From.UserID
 	}
 	rctx := wsReplyContext{
-		reqID:    reqID,
-		chatID:   chatID,
-		chatType: body.ChatType,
-		userID:   body.From.UserID,
+		reqID:      reqID,
+		chatID:     chatID,
+		chatType:   body.ChatType,
+		userID:     body.From.UserID,
+		receivedAt: receivedAt,
 	}
 
 	if !core.AllowList(p.allowFrom, body.From.UserID) {
 		slog.Debug("wecom-ws: message from unauthorized user", "user", body.From.UserID)
+		if p.mediaGuard != nil {
+			// The read loop must be free to receive the acknowledgement.
+			go func() { _ = p.Reply(p.mediaContext(), rctx, core.UnauthorizedAccessMessage) }()
+			return
+		}
 		if err := p.Reply(context.Background(), rctx, core.UnauthorizedAccessMessage); err != nil {
 			slog.Warn("wecom-ws: unauthorized reply failed", "error", err)
 		}
@@ -514,6 +527,9 @@ func (p *WSPlatform) Reply(ctx context.Context, rctx any, content string) error 
 	if content == "" {
 		return nil
 	}
+	if p.mediaGuard != nil && (rc.reqID == "" || (!rc.receivedAt.IsZero() && time.Since(rc.receivedAt) >= wsReplyWindow)) {
+		return p.Send(ctx, rctx, content)
+	}
 
 	streamID := p.generateReqID("stream")
 	frame := map[string]any{
@@ -527,6 +543,9 @@ func (p *WSPlatform) Reply(ctx context.Context, rctx any, content string) error 
 				"content": content,
 			},
 		},
+	}
+	if p.mediaGuard != nil {
+		return p.confirmDelivery(ctx, frame, rc.reqID)
 	}
 	if err := p.writeJSON(frame); err != nil {
 		slog.Error("wecom-ws: reply failed", "user", rc.userID, "error", err)
@@ -565,12 +584,36 @@ func (p *WSPlatform) Send(ctx context.Context, rctx any, content string) error {
 				},
 			},
 		}
-		if err := p.writeAndWaitAck(ctx, frame, reqID); err != nil {
+		send := p.writeAndWaitAck
+		if p.mediaGuard != nil {
+			send = p.confirmDelivery
+		}
+		if err := send(ctx, frame, reqID); err != nil {
 			slog.Error("wecom-ws: send failed", "user", rc.userID, "chunk", i, "error", err)
 			return err
 		}
 	}
 	slog.Debug("wecom-ws: message sent", "user", rc.userID, "chunks", len(chunks), "total_len", len(content))
+	return nil
+}
+
+func (p *WSPlatform) confirmDelivery(ctx context.Context, frame map[string]any, reqID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	result, err := p.writeAndWaitResult(ctx, frame, reqID, wsAckTimeout)
+	if errors.Is(err, errWSAckTimeout) {
+		return context.DeadlineExceeded
+	}
+	if err != nil {
+		return err
+	}
+	if result.err != nil {
+		return result.err
+	}
+	if result.frame.ErrCode == nil {
+		return fmt.Errorf("wecom-ws: delivery acknowledgement missing status")
+	}
 	return nil
 }
 

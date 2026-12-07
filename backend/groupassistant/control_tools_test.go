@@ -227,7 +227,11 @@ func TestManagedInstallAndRemoveAreOwnerReviewedAndActorScoped(t *testing.T) {
 	if _, err := c.software.Stat(id + "/packages/fixture.py"); err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.Handle(context.Background(), "workspace_software", jsonArgs(map[string]string{"action": "remove", "ecosystem": "", "package": "", "id": id}))
+	result, err = c.Handle(context.Background(), "workspace_software", jsonArgs(map[string]string{"action": "list", "ecosystem": "none", "package": "", "id": ""}))
+	if err != nil || approvals != 1 || !strings.Contains(result, id) {
+		t.Fatal(result, err, approvals)
+	}
+	_, err = c.Handle(context.Background(), "workspace_software", jsonArgs(map[string]string{"action": "remove", "ecosystem": "none", "package": "", "id": id}))
 	if err != nil || approvals != 2 {
 		t.Fatal(err, approvals)
 	}
@@ -253,6 +257,9 @@ func TestManagedSoftwareRejectsPackageOptionsURLsAndInstallScripts(t *testing.T)
 		t.Fatal("invalid package reached owner approval")
 		return true, nil
 	})
+	if _, err := c.Handle(context.Background(), "workspace_software", jsonArgs(map[string]string{"action": "install", "ecosystem": "none", "package": "fixture"})); !errors.Is(err, ErrInvalid) {
+		t.Fatal(err)
+	}
 	for _, pkg := range []string{"--target=C:/", "https://example.test/a.whl", "../package", "foo; rm", "x @ https://example.test/x"} {
 		if _, err := c.installInvocation("python", pkg, t.TempDir()); err == nil {
 			t.Fatal(pkg)

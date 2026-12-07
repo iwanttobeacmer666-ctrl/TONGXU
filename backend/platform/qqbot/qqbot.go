@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/chenhg5/cc-connect/core"
+	"github.com/chenhg5/cc-connect/platform/internal/groupchat"
 	"github.com/gorilla/websocket"
 )
 
@@ -62,6 +63,20 @@ const (
 
 // Platform implements core.Platform for the official QQ Bot API v2.
 type Platform struct {
+	guarded               bool
+	mediaGuard            core.InboundMediaGuard
+	mediaHandler          func(context.Context, core.Platform, *core.Message)
+	mediaMu               sync.Mutex
+	mediaWG               sync.WaitGroup
+	reconnectWG           sync.WaitGroup
+	mediaStopped          bool
+	inboundSlots          groupchat.InboundSlots
+	mediaClient           *http.Client
+	connectedAt           time.Time
+	selfID                string
+	sendMu                sync.Mutex
+	nextGroupSend         map[string]time.Time
+	nextBotSend           time.Time
 	appID                 string
 	appSecret             string
 	sandbox               bool
@@ -77,6 +92,7 @@ type Platform struct {
 	token       string
 	tokenExpiry time.Time
 	tokenMu     sync.RWMutex
+	authMu      sync.Mutex
 
 	// WebSocket state
 	wsConn       *websocket.Conn
@@ -113,11 +129,13 @@ type cachedMessage struct {
 
 // replyContext carries the information needed to reply to a QQ Bot message.
 type replyContext struct {
-	messageType string // "group" or "c2c"
-	groupOpenID string // for group messages
-	userOpenID  string // user's openid (member_openid for group, user_openid for c2c)
-	eventMsgID  string // msg_id from the incoming event, used for passive reply
-	sessionKey  string // pre-computed session key for button_data embedding and session routing
+	receivedAt   time.Time
+	passiveCount int
+	messageType  string // "group" or "c2c"
+	groupOpenID  string // for group messages
+	userOpenID   string // user's openid (member_openid for group, user_openid for c2c)
+	eventMsgID   string // msg_id from the incoming event, used for passive reply
+	sessionKey   string // pre-computed session key for button_data embedding and session routing
 }
 
 type quotedMessage struct {
@@ -143,6 +161,7 @@ const msgTypeQuote = 103
 type msgElement struct {
 	Content     string       `json:"content"`
 	Attachments []attachment `json:"attachments"`
+	Elements    []msgElement `json:"msg_elements"`
 }
 
 // New creates a new QQ Bot platform from config options.
@@ -170,7 +189,12 @@ func New(opts map[string]any) (core.Platform, error) {
 
 	core.CheckAllowFrom("qqbot", allowFrom)
 	dataDir, _ := opts["cc_data_dir"].(string)
+	guarded, _ := opts["group_assistant"].(bool)
+	if guarded {
+		intents = 1 << 25
+	} // Tongxu needs group events, not upstream interaction permissions.
 	return &Platform{
+		guarded: guarded, inboundSlots: groupchat.NewInboundSlots(8),
 		appID:                 appID,
 		appSecret:             appSecret,
 		sandbox:               sandbox,
@@ -182,13 +206,20 @@ func New(opts map[string]any) (core.Platform, error) {
 	}, nil
 }
 
-func (p *Platform) Name() string { return "qqbot" }
+func (p *Platform) Name() string {
+	if p.guarded {
+		return "qq"
+	}
+	return "qqbot"
+}
 
 // Start connects to the QQ Bot gateway and begins receiving events.
 func (p *Platform) Start(handler core.MessageHandler) error {
 	p.handler = handler
-	if err := p.loadMessageCache(); err != nil {
-		slog.Warn("qqbot: load message cache failed", "error", err)
+	if !p.guarded {
+		if err := p.loadMessageCache(); err != nil {
+			slog.Warn("qqbot: load message cache failed", "error", err)
+		}
 	}
 
 	// Get initial access token
@@ -211,11 +242,17 @@ func (p *Platform) Start(handler core.MessageHandler) error {
 
 // Reply sends a message as a reply to an incoming message.
 func (p *Platform) Reply(ctx context.Context, replyCtx any, content string) error {
+	if p.guarded {
+		return p.sendGuardedText(ctx, replyCtx, content, false)
+	}
 	return p.Send(ctx, replyCtx, content)
 }
 
 // Send sends a message to the conversation identified by replyCtx.
 func (p *Platform) Send(ctx context.Context, replyCtx any, content string) error {
+	if p.guarded {
+		return p.sendGuardedText(ctx, replyCtx, content, true)
+	}
 	rctx, ok := replyCtx.(*replyContext)
 	if !ok {
 		return fmt.Errorf("qqbot: invalid reply context")
@@ -233,6 +270,9 @@ func (p *Platform) Send(ctx context.Context, replyCtx any, content string) error
 // SendImage uploads and sends an image via QQ Bot rich media API.
 // Implements core.ImageSender.
 func (p *Platform) SendImage(ctx context.Context, replyCtx any, img core.ImageAttachment) error {
+	if p.guarded {
+		return p.sendGuardedFile(ctx, replyCtx, 1, "image.png", img.Data)
+	}
 	rctx, ok := replyCtx.(*replyContext)
 	if !ok {
 		return fmt.Errorf("qqbot: SendImage: invalid reply context type %T", replyCtx)
@@ -386,6 +426,9 @@ const buttonDataPrefix = "perm:"
 // SendFile uploads and sends a file via QQ Bot rich media API.
 // Implements core.FileSender.
 func (p *Platform) SendFile(ctx context.Context, replyCtx any, file core.FileAttachment) error {
+	if p.guarded {
+		return p.sendGuardedFile(ctx, replyCtx, 4, file.FileName, file.Data)
+	}
 	rctx, ok := replyCtx.(*replyContext)
 	if !ok {
 		return fmt.Errorf("qqbot: SendFile: invalid reply context type %T", replyCtx)
@@ -521,15 +564,22 @@ func (p *Platform) SendWithButtons(ctx context.Context, replyCtx any, content st
 
 // Stop shuts down the platform.
 func (p *Platform) Stop() error {
+	p.mediaMu.Lock()
+	p.mediaStopped = true
+	p.connectedAt = time.Time{}
+	p.mediaMu.Unlock()
 	if p.cancel != nil {
 		p.cancel()
 	}
 	p.wsMu.Lock()
-	defer p.wsMu.Unlock()
+	var err error
 	if p.wsConn != nil {
-		return p.wsConn.Close()
+		err = p.wsConn.Close()
 	}
-	return nil
+	p.wsMu.Unlock()
+	p.mediaWG.Wait()
+	p.reconnectWG.Wait()
+	return err
 }
 
 // ReconstructReplyCtx implements core.ReplyContextReconstructor.
@@ -566,6 +616,9 @@ func (p *Platform) ReconstructReplyCtx(sessionKey string) (any, error) {
 // ---------------------------------------------------------------------------
 
 func (p *Platform) refreshToken() error {
+	if p.guarded {
+		return p.refreshGuardedToken()
+	}
 	body, _ := json.Marshal(map[string]string{
 		"appId":        p.appID,
 		"clientSecret": p.appSecret,
@@ -578,6 +631,9 @@ func (p *Platform) refreshToken() error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
+		if p.guarded {
+			return fmt.Errorf("QQ token request returned HTTP %d", resp.StatusCode)
+		}
 		raw, _ := io.ReadAll(resp.Body)
 		return fmt.Errorf("token request returned %d: %s", resp.StatusCode, raw)
 	}
@@ -615,7 +671,11 @@ func (p *Platform) getAccessToken() (string, error) {
 	expiry := p.tokenExpiry
 	p.tokenMu.RUnlock()
 
-	if token != "" && time.Now().Before(expiry.Add(-tokenRefreshMargin)) {
+	margin := tokenRefreshMargin
+	if p.guarded {
+		margin = 60 * time.Second
+	}
+	if token != "" && time.Now().Before(expiry.Add(-margin)) {
 		return token, nil
 	}
 
@@ -645,12 +705,20 @@ func (p *Platform) connectGateway(ctx context.Context) error {
 	}
 
 	// Connect WebSocket
-	conn, _, err := websocket.DefaultDialer.Dial(gatewayURL, nil)
+	conn, _, err := websocket.DefaultDialer.DialContext(ctx, gatewayURL, nil)
 	if err != nil {
 		return fmt.Errorf("ws connect: %w", err)
 	}
+	if p.guarded {
+		conn.SetReadLimit(512 << 10)
+	}
 
 	p.wsMu.Lock()
+	if ctx.Err() != nil {
+		p.wsMu.Unlock()
+		conn.Close()
+		return ctx.Err()
+	}
 	p.wsConn = conn
 	p.wsMu.Unlock()
 
@@ -683,6 +751,9 @@ func (p *Platform) connectGateway(ctx context.Context) error {
 }
 
 func (p *Platform) getGatewayURL(token string) (string, error) {
+	if p.guarded {
+		return p.guardedGateway(token)
+	}
 	req, err := http.NewRequest("GET", p.apiBase()+"/gateway/bot", nil)
 	if err != nil {
 		return "", err
@@ -753,6 +824,9 @@ func (p *Platform) sendIdentify(conn *websocket.Conn, token string) error {
 		},
 	}
 	p.wsMu.Lock()
+	if p.guarded {
+		_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	}
 	err := conn.WriteJSON(identify)
 	p.wsMu.Unlock()
 	return err
@@ -772,11 +846,18 @@ func (p *Platform) waitForReady(conn *websocket.Conn) error {
 
 	var ready struct {
 		SessionID string `json:"session_id"`
+		User      struct {
+			ID string `json:"id"`
+		} `json:"user"`
 	}
 	if err := json.Unmarshal(msg.D, &ready); err != nil {
 		slog.Warn("qqbot: failed to parse READY payload", "error", err)
 	}
 	p.sessionID = ready.SessionID
+	p.mediaMu.Lock()
+	p.selfID = ready.User.ID
+	p.connectedAt = time.Now()
+	p.mediaMu.Unlock()
 	if msg.S != nil {
 		p.lastSeq.Store(*msg.S)
 	}
@@ -817,6 +898,9 @@ func (p *Platform) sendHeartbeat() {
 	p.wsMu.Lock()
 	defer p.wsMu.Unlock()
 	if p.wsConn != nil {
+		if p.guarded {
+			_ = p.wsConn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		}
 		if err := p.wsConn.WriteJSON(wsPayload{Op: opHeartbeat, D: d}); err != nil {
 			slog.Debug("qqbot: heartbeat send failed", "error", err)
 		}
@@ -882,6 +966,10 @@ func (p *Platform) readLoop(ctx context.Context) {
 }
 
 func (p *Platform) triggerReconnect(_ context.Context) {
+	if p.guarded {
+		p.triggerGuardedReconnect()
+		return
+	}
 	if p.reconnecting.CompareAndSwap(false, true) {
 		go func() {
 			defer p.reconnecting.Store(false)
@@ -1023,6 +1111,12 @@ func (p *Platform) sendResume(conn *websocket.Conn, token string) error {
 // ---------------------------------------------------------------------------
 
 func (p *Platform) handleDispatch(eventType string, data json.RawMessage) {
+	if p.guarded {
+		if eventType == "GROUP_AT_MESSAGE_CREATE" || eventType == "GROUP_MESSAGE_CREATE" {
+			p.handleGuardedGroup(eventType, data)
+		}
+		return // Personal chats and upstream Engine permission buttons are not Tongxu tasks.
+	}
 	switch eventType {
 	case "GROUP_AT_MESSAGE_CREATE":
 		p.handleGroupMessage(data)
@@ -1407,6 +1501,9 @@ func (p *Platform) nextMsgSeq(eventMsgID string) int32 {
 // ---------------------------------------------------------------------------
 
 func (p *Platform) apiBase() string {
+	if p.guarded && !p.sandbox {
+		return "https://api.bot.qq.com"
+	}
 	if p.sandbox {
 		return apiBaseSandbox
 	}
@@ -1485,6 +1582,8 @@ type attachment struct {
 	ContentType string `json:"content_type"`
 	URL         string `json:"url"`
 	Filename    string `json:"filename"`
+	Size        int64  `json:"size"`
+	ASR         string `json:"asr_refer_text"`
 }
 
 // messageImageAttachments combines current images with images explicitly carried

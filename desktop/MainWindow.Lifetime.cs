@@ -32,13 +32,16 @@ public partial class MainWindow
         {
             // Pending launch/commands may still create or stop the service.
             // Keep the UI reachable while their result is unsettled.
-            bool keepAlive = _commandPending || _launcher is { IsCompleted: false };
+            bool keepAlive = _commandPending || _launchers.Values.Any(t => !t.IsCompleted);
             if (!keepAlive)
             {
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-                var status = await Client.SendAsync(new() { ["Action"] = "status" }, timeout.Token);
-                Check(status);
-                keepAlive = status.B("Online");
+                foreach (var client in await ReadAllBotClientsAsync())
+                {
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                    var status = await client.SendAsync(new() { ["Action"] = "status" }, timeout.Token);
+                    Check(status);
+                    if (status.B("Online")) { keepAlive = true; break; }
+                }
             }
             if (keepAlive)
             {
@@ -71,16 +74,18 @@ public partial class MainWindow
             // A startup check may not yet have opened the broker. Continue until
             // both the broker is offline and our launch helper has exited.
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
-            bool stopSent = false, stopping = false;
-            while (true)
+            foreach (var client in await ReadAllBotClientsAsync())
             {
+              bool stopSent = false, stopping = false;
+              while (true)
+              {
                 JsonNode status;
                 try
                 {
-                    status = await Client.SendAsync(new() { ["Action"] = "status" }, deadline.Token);
+                    status = await client.SendAsync(new() { ["Action"] = "status" }, deadline.Token);
                     Check(status);
                 }
-                catch (Exception) when (!deadline.IsCancellationRequested && (stopSent || stopping || _launcher is { IsCompleted: false }))
+                catch (Exception) when (!deadline.IsCancellationRequested && (stopSent || stopping || _launchers.GetValueOrDefault(client.InstanceID) is { IsCompleted: false }))
                 {
                     // The broker closes before task cleanup releases the service
                     // lock. Retry only the status read, never the stop command.
@@ -88,16 +93,17 @@ public partial class MainWindow
                     continue;
                 }
                 stopping = status["Status"].S("Service") == "stopping";
-                if (!status.B("Online") && _launcher is not { IsCompleted: false }) break;
+                if (!status.B("Online") && _launchers.GetValueOrDefault(client.InstanceID) is not { IsCompleted: false }) break;
                 if (status.B("Online") && !stopSent && status["Status"].S("Service") != "stopping")
                 {
-                    var roster = await Client.SendAsync(new() { ["Action"] = "list" }, deadline.Token);
+                    var roster = await client.SendAsync(new() { ["Action"] = "list" }, deadline.Token);
                     Check(roster);
-                    var reply = await Client.SendAsync(new() { ["Action"] = "service-stop", ["Version"] = roster.S("Version") }, deadline.Token);
+                    var reply = await client.SendAsync(new() { ["Action"] = "service-stop", ["Version"] = roster.S("Version") }, deadline.Token);
                     Check(reply);
                     stopSent = true;
                 }
                 await Task.Delay(250, deadline.Token);
+              }
             }
             _closing = true;
             if (!IsVerification) Close();

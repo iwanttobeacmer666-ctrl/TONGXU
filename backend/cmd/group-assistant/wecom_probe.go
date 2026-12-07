@@ -30,12 +30,16 @@ func wecomProbeReply(msg *core.Message) string {
 	return i18n.Tf(core.MsgGroupProbeIdentity, msg.UserID, msg.ChannelID)
 }
 
-func runWecomProbe() error {
+func newWecomProbePlatform() (core.Platform, error) {
 	botID, secret := os.Getenv("CC_GROUP_BOT_ID"), os.Getenv("CC_GROUP_BOT_SECRET")
 	if strings.TrimSpace(botID) == "" || strings.TrimSpace(secret) == "" {
-		return fmt.Errorf("set CC_GROUP_BOT_ID and CC_GROUP_BOT_SECRET locally")
+		return nil, fmt.Errorf("set CC_GROUP_BOT_ID and CC_GROUP_BOT_SECRET locally")
 	}
-	platform, e := core.CreatePlatform("wecom", map[string]any{"mode": "websocket", "bot_id": botID, "bot_secret": secret, "allow_from": "*"})
+	return core.CreatePlatform("wecom", map[string]any{"mode": "websocket", "bot_id": botID, "bot_secret": secret, "allow_from": "*"})
+}
+
+func runWecomProbe() error {
+	platform, e := newWecomProbePlatform()
 	if e != nil {
 		return e
 	}

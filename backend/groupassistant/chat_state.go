@@ -27,7 +27,12 @@ type chatData struct {
 	Settings      map[string]GroupSettings
 	Conversations map[string]Conversation
 	History       map[string][]string
-	ThreadOwners  map[string]Identity `json:",omitempty"`
+	ThreadOwners  map[string]Identity         `json:",omitempty"`
+	Preferences   map[string]replyPreferences `json:",omitempty"`
+	HistoryEngine string                      `json:",omitempty"`
+	ClaudeProfile string                      `json:",omitempty"`
+	ClaudeState   string                      `json:",omitempty"`
+	ClaudeAccount string                      `json:",omitempty"`
 }
 type ChatState struct {
 	mu   sync.Mutex
@@ -67,6 +72,14 @@ func newChatState(dir string) (*ChatState, error) {
 	s.data = loaded
 	if s.data.ThreadOwners == nil {
 		s.data.ThreadOwners = map[string]Identity{}
+	}
+	if !validReplyPreferences(s.data.Preferences) {
+		root.Close()
+		return nil, ErrInvalid
+	}
+	if !validAgentState(s.data) {
+		root.Close()
+		return nil, ErrInvalid
 	}
 	if decoder.Decode(&struct{}{}) != io.EOF || s.data.Version != 1 || s.data.Settings == nil || s.data.Conversations == nil || s.data.History == nil || len(s.data.Settings) > 16 || len(s.data.History) > 16 || len(s.data.Conversations) > 80 {
 		root.Close()

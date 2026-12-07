@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$ExecutablePath = (Join-Path $PSScriptRoot 'bin\desktop\tongxu.exe')
 )
 $ErrorActionPreference = 'Stop'

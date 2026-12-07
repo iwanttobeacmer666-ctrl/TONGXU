@@ -35,3 +35,9 @@
 /setup/verify-*/
 /validation/github-updates/
 /validation/*-fixture-*/
+
+# Synthetic regression outputs
+/validation/app-bots/
+/validation/bot-lifecycle/
+/validation/multi-bot/
+/validation/qq-official/

@@ -192,6 +192,16 @@ public partial class MainWindow
             _updateStatus.Text = Localization.T("当前为开发版目录；安装包完成后，安装版才能自动升级。");
             return;
         }
+        foreach (var client in await ReadAllBotClientsAsync())
+        {
+            if (client.InstanceID == Client.InstanceID) continue;
+            var status = await client.SendAsync(new() { ["Action"] = "status" }); Check(status);
+            if (status.B("Online") || _launchers.GetValueOrDefault(client.InstanceID) is { IsCompleted: false })
+            {
+                _updateStatus.Text = Localization.T("请先停止其他机器人，再安装更新。当前机器人的任务仍按原流程处理。");
+                return;
+            }
+        }
         if (!confirmed && !Confirm(Localization.T("重启并安装更新"), Localization.T("将暂停新任务并等待现有任务完成，然后退出并安装。配置和用户资料保留。"))) return;
         _updateBusy = true;
         _updateOperation = CancellationTokenSource.CreateLinkedTokenSource(_updateLifetime.Token);

@@ -12,18 +12,26 @@ public partial class MainWindow
 {
     TextBlock _serviceState = null!, _platformState = null!, _agentState = null!, _credentialState = null!, _pathsText = null!, _backgroundText = null!;
     Button _startButton = null!, _stopButton = null!; string _background = "";
+    Button _wecomChatButton = null!;
+    TextBlock _wecomChatState = null!;
     ComboBox _language = null!, _theme = null!;
+    ComboBox _connectionPlatform = null!, _connectionAgent = null!;
     bool _themeChanging;
     bool _languageChanging;
+    StackPanel _botDetails = null!;
     FrameworkElement BuildConnection()
     {
-        var page = Page("连接与运行", "本地服务、企业微信连接和 Agent 可用状态分别展示。");
+        var page = Page("连接与运行", "本地服务、各平台连接和 Agent 可用状态分别展示。");
         var stack = V();
         Put(page, Scroll(stack), 1);
+        stack.Children.Add(BuildBotList());
+        _botDetails = V();
+        stack.Children.Add(_botDetails);
+        stack = _botDetails;
         var statuses = new Grid { Margin = new Thickness(0, 14, 0, 26) };
         for (int i = 0; i < 3; i++)
             statuses.ColumnDefinitions.Add(new());
-        var labels = new[] { "本地服务", "企业微信", "Codex CLI" };
+        var labels = new[] { "本地服务", "消息平台", "Agent" };
         var values = new List<TextBlock>();
         for (int i = 0; i < 3; i++)
         {
@@ -40,8 +48,10 @@ public partial class MainWindow
         stack.Children.Add(statuses);
         stack.Children.Add(T("连接配置", 17, true));
         var selectors = Flow();
-        selectors.Children.Add(Field("消息平台", AdapterChoice("wecom", "企业微信"), 240));
-        selectors.Children.Add(Field("Agent", AdapterChoice("codex", "Codex CLI"), 240));
+        _connectionPlatform = AdapterChoice("wecom", Localization.T("企业微信"));
+        selectors.Children.Add(Field("消息平台", _connectionPlatform, 240));
+        _connectionAgent = AdapterChoice("codex", "Codex CLI");
+        selectors.Children.Add(Field("Agent", _connectionAgent, 240));
         stack.Children.Add(selectors);
         _credentialState = T("凭据默认隐藏；桌面启动不会自动连接群。", 12, false, true);
         stack.Children.Add(_credentialState);
@@ -52,10 +62,16 @@ public partial class MainWindow
         actions.Children.Add(_startButton);
         actions.Children.Add(_stopButton);
         actions.Children.Add(B("连接配置", () => EditConfigurationAsync(false)));
-        actions.Children.Add(B("专用 Codex 登录", () => { if (Confirm(Localization.T("打开专用 Codex 登录"), Localization.T("将打开独立登录窗口，仅管理此项目的专用 Codex 登录。不会启动群服务。"))) Client.Login(); return Task.CompletedTask; }));
+        _wecomChatButton = B("编辑上下文设置", EditWeComChatAsync);
+        actions.Children.Add(_wecomChatButton);
+        actions.Children.Add(B("共享 Codex 设置", EditSharedCodexAsync));
+        actions.Children.Add(B("共享 Codex 登录", () => { if (Confirm(Localization.T("共享 Codex 登录"), Localization.T("多个机器人使用同一个 Codex 程序和账号。登录前请停止全部机器人；不会启动群服务。"))) Client.Login(); return Task.CompletedTask; }));
+        actions.Children.Add(B("共享 Claude Code 设置", () => EditSharedAgentAsync(true)));
         actions.Children.Add(B("刷新状态", () => RefreshCoreAsync(true)));
         stack.Children.Add(actions);
-        stack.Children.Add(T("启动前会检查现有配置和 Codex 程序；启动后平台连接仍可能处于连接中。\nAgent 就绪表示程序已通过启动检查，登录和真实模型请求尚需验证。", 12, false, true));
+        _wecomChatState = T("", 12, muted: true);
+        stack.Children.Add(_wecomChatState);
+        stack.Children.Add(T("Agent 就绪表示本地启动检查通过。", 12, false, true));
         stack.Children.Add(T("异常与清理", 17, true));
         stack.Children.Add(T("服务异常退出不会自动重新启动。停止请求被接受后，需等待本地服务确实退出；临时清理失败不会被显示为删除成功。", 13, false, true));
         return page;
@@ -71,15 +87,26 @@ public partial class MainWindow
             "unknown" => Localization.T("暂不可确认"),
             _ => Localization.T("未连接")
         };
+        if (_serviceKnown && _online && _status?["Connections"] is JsonArray connections)
+            _platformState.Text = string.Join("\n", connections.Select(c => ViewRow.PlatformName(c.S("Platform")) + " · " + Localization.T(c.S("State") == "connected" ? "已连接" : c.S("State") == "stopped" ? "未连接" : "连接 / 重试中")));
         _agentState.Text = !_serviceKnown ? Localization.T("暂不可确认") : _status.S("Agent") switch
         {
             "ready" => Localization.T("本地就绪"),
             "unavailable" => Localization.T("不可用"),
             _ => _settings.B("AgentFileExists") ? Localization.T("待启动检查") : Localization.T("程序不可用")
         };
-        _credentialState.Text = Localization.F($"连接程序：企业微信  ·  Agent：Codex CLI\n机器人 ID：{_settings.S("BotIDMasked")}  ·  凭据：{(_settings.B("HasCredentials") ? Localization.T("已加密保存（不显示）") : Localization.T("尚未配置"))}\n当前管理员：{_owner}");
+        string platform = _settings.S("Platform");
+        string agent = _settings.S("Agent");
+        string agentName = ViewRow.AgentName(agent);
+        Choices(_connectionPlatform, [new Choice(platform, ViewRow.PlatformName(platform))]);
+        Choices(_connectionAgent, [new Choice(agent, agentName)]);
+        _credentialState.Text = Localization.F($"连接程序：{ViewRow.PlatformName(platform)}  ·  Agent：{agentName}\n机器人 ID：{_settings.S("BotIDMasked")}  ·  凭据：{(_settings.B("HasCredentials") ? Localization.T("已加密保存（不显示）") : Localization.T("尚未配置"))}\n当前管理员：{_owner}");
+        if (_settings.B("PendingRestart")) _credentialState.Text += "\n" + Localization.T("配置待重启生效；当前运行状态保持。共享账号设置变更需先停止全部机器人。");
         _startButton.IsEnabled = _serviceKnown && !_online && _launcher is not { IsCompleted: false } && _settings.B("HasCredentials");
-        _stopButton.IsEnabled = _serviceKnown && _online && state != "stopping";
+        _stopButton.IsEnabled = _serviceKnown && (_online && state != "stopping");
+        _wecomChatButton.Visibility = platform == "wecom" ? Visibility.Visible : Visibility.Collapsed;
+        _wecomChatButton.IsEnabled = _settings.B("HasCredentials");
+        UpdateWeComChatStatus(platform);
         UpdateButtons();
         if (_status.B("UpdatePaused") && !_updateBusy) _updateStatus.Text = Localization.T("等待现有任务完成；可取消更新等待。");
     }
@@ -87,29 +114,32 @@ public partial class MainWindow
     {
         if (_online || _launcher is { IsCompleted: false })
             return;
-        if (!Confirm(Localization.T("启动企业微信群服务"), Localization.T("将运行现有后端并连接企业微信。各群已启用成员可开始任务。\n不会执行历史清理或搬迁数据。")))
+        if (!Confirm(Localization.T("启动群服务"), Localization.T("将运行现有后端并连接已配置的平台。各群已启用成员可开始任务。\n不会执行历史清理或搬迁数据。")))
             return;
         _launcher = Client.LaunchAsync();
         UpdateConnection();
-        Notice(Localization.T("正在校验配置及 Codex 权限；尚未确认平台连接。版本或检查失败不会自动修复。"));
-        _ = ObserveLauncherAsync(_launcher);
+        Notice(Localization.T(_settings.S("Agent") == "agy" ? "正在检查 AGY 登录和 Windows 工作区隔离。" : "正在检查配置和 Codex；旧程序路径失效时会尝试自动识别同来源程序，通过检查后再启动。"));
+        _ = ObserveLauncherAsync(_launcher, Client.InstanceID);
         await Task.CompletedTask;
     }
-    async Task ObserveLauncherAsync(Task<JsonNode> task)
+    async Task ObserveLauncherAsync(Task<JsonNode> task, string instanceID)
     {
         try
         {
             var reply = await task;
-            Notice(reply.S("Message"), !reply.B("Success"));
+            if (Client.InstanceID == instanceID) Notice(reply.S("Message"), !reply.B("Success"));
             if (!_closing)
                 await RefreshAsync(true);
         }
-        catch (Exception) { Notice(Localization.T("服务启动或退出未确认，请刷新核对。"), true); }
+        catch (Exception) { if (Client.InstanceID == instanceID) Notice(Localization.T("服务启动或退出未确认，请刷新核对。"), true); }
     }
     async Task StopServiceAsync()
     {
         if (!_online)
+        {
+            UpdateConnection();
             return;
+        }
         if (!Confirm(Localization.T("停止群服务"), Localization.T("将停止接收全部群的新消息，并通过现有退出流程取消任务。\n配置、权限、文档、依赖和登录凭据保留。停止请求不代表临时清理已完成。")))
             return;
         var reply = await Client.SendAsync(new()
@@ -203,7 +233,8 @@ public partial class MainWindow
     }
     async Task EditConfigurationAsync(bool paths)
     {
-        if (_online)
+        if (_botRecords.Count == 0) throw new InvalidOperationException("请先添加或恢复机器人。");
+        if (!_online && _launcher is { IsCompleted: false })
             throw new InvalidOperationException(Localization.T("请先停止服务，再修改连接或目录配置。群与成员在线管理不受此限制。"));
         var current = await Client.SettingsAsync("read");
         Check(current);
@@ -213,6 +244,17 @@ public partial class MainWindow
         _settings = null;
         await RefreshCoreAsync(true);
         Notice(dialog.SavedReply.S("Message"));
+    }
+    Task EditSharedCodexAsync() => EditSharedAgentAsync(false);
+    async Task EditSharedAgentAsync(bool claude)
+    {
+        var current = await Client.SettingsAsync(claude ? "claude-read" : "codex-read");
+        Check(current);
+        var dialog = new SharedCodexWindow(Client, current, claude) { Owner = this };
+        if (dialog.ShowDialog() != true) return;
+        _settings = null;
+        await RefreshCoreAsync(true);
+        Notice(Localization.T(claude ? "共享 Claude 设置已保存。" : "共享 Codex 设置已保存；使用 Codex 的机器人共享程序和登录目录。"));
     }
     async Task ChooseBackgroundAsync()
     {

@@ -8,6 +8,7 @@ import "context"
 type InboundMediaAdmission struct {
 	Context    context.Context
 	MaxBytes   int64
+	MaxCount   int
 	Downloaded func()
 	Close      func()
 }
@@ -17,6 +18,13 @@ type InboundMediaAdmission struct {
 type InboundMediaGuard interface {
 	AdmitMedia(context.Context, *Message, int) (*InboundMediaAdmission, error)
 	MediaFailure(error) string
+}
+
+// InboundOverflowGuard controls which callers may use reserved control slots
+// and receive a busy response after the ordinary slots fill.
+type InboundOverflowGuard interface {
+	AllowReservedControl(*Message) bool
+	BusyReply(*Message) string
 }
 
 // Configure before Start. The guarded handler receives the reserved context;

@@ -300,34 +300,10 @@ func operatorLock(path string) (func(), error) {
 }
 
 func operatorOfflineSafe() error {
-	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
-	if err != nil {
-		return err
-	}
-	defer windows.CloseHandle(snapshot)
-	current, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	entry := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
-	for err = windows.Process32First(snapshot, &entry); err == nil; err = windows.Process32Next(snapshot, &entry) {
-		if entry.ProcessID == windows.GetCurrentProcessId() || !strings.EqualFold(windows.UTF16ToString(entry.ExeFile[:]), filepath.Base(current)) {
-			continue
-		}
-		p, e := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, entry.ProcessID)
-		if e != nil {
-			return errors.New("other instance cannot be inspected")
-		}
-		name := make([]uint16, 32768)
-		n := uint32(len(name))
-		e = windows.QueryFullProcessImageName(p, 0, &name[0], &n)
-		windows.CloseHandle(p)
-		if e != nil || strings.EqualFold(filepath.Clean(current), filepath.Clean(windows.UTF16ToString(name[:n]))) {
-			return errors.New("existing instance has no available management endpoint")
-		}
-	}
-	if !errors.Is(err, windows.ERROR_NO_MORE_FILES) {
-		return err
-	}
-	return nil
+	// Authenticate the caller exactly as for an online management request.
+	// runManagement then acquires this settings directory's operator.lock AND
+	// service.lock. Every managed backend holds the latter from before config
+	// loading until shutdown finishes. An unrelated bot is not a reason to deny
+	// offline access, while a starting/stopping target still fails closed.
+	return operatorLocalTrusted()
 }

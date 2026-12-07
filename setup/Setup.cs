@@ -19,9 +19,9 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("TONGXU Setup")]
 [assembly: AssemblyProduct("TONGXU")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
-[assembly: AssemblyInformationalVersion("1.0.0")]
+[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyFileVersion("2.0.0.0")]
+[assembly: AssemblyInformationalVersion("2.0.0")]
 
 internal static class Package
 {
@@ -311,13 +311,13 @@ internal static class Program
             if (Directory.Exists(root)) throw new IOException("Self-test target already exists.");
             Directory.CreateDirectory(root);
             var bytes = File.ReadAllBytes(bundle);
-            var manifest = OnlineRelease.PackageManifest(bytes, "1.0.0");
+            var manifest = OnlineRelease.PackageManifest(bytes, "2.0.0");
             Package.Extract(Path.Combine(root, "payload"), bytes, manifest);
             foreach (var bad in new[] { "../escape", "/absolute", "C:/escape", "a/../../escape", "a\\escape", "a:stream", "./bad" }) {
                 bool rejected = false; try { Package.SafePath(root, bad); } catch (InvalidDataException) { rejected = true; }
                 if (!rejected) throw new Exception("Traversal accepted: " + bad);
             }
-            if (!Package.Compatible("10.0.0") || !Package.Compatible("10.0.12") || Package.Compatible("10.0.0-preview.1") || Package.Compatible("9.0.8") || Package.Compatible("11.0.0")) throw new Exception("Runtime matching failed.");
+            if (!Package.Compatible("10.0.0") || !Package.Compatible("10.0.12") || Package.Compatible("10.0.0-preview.1") || Package.Compatible("9.0.8") || Package.Compatible("12.0.0")) throw new Exception("Runtime matching failed.");
             using (var memory = new MemoryStream()) {
                 using (var archive = new ZipArchive(memory, ZipArchiveMode.Create, true)) using (var writer = new StreamWriter(archive.CreateEntry("../escape").Open())) writer.Write("bad");
                 bool rejected = false; try { Package.Extract(Path.Combine(root, "malicious"), memory.ToArray(), manifest); } catch (InvalidDataException) { rejected = true; }
@@ -367,13 +367,13 @@ internal static class Program
     static void VerifyReleaseSelection(byte[] bytes)
     {
         var asset = new Dictionary<string, object> {
-            { "name", "Tongxu-1.0.0-win-x64.zip" }, { "size", bytes.LongLength },
+            { "name", "Tongxu-2.0.0-win-x64.zip" }, { "size", bytes.LongLength },
             { "digest", "sha256:" + Package.Digest(new MemoryStream(bytes), SHA256.Create()) },
-            { "browser_download_url", "https://github.com/" + OnlineRelease.Repository + "/releases/download/v1.0.0/Tongxu-1.0.0-win-x64.zip" }
+            { "browser_download_url", "https://github.com/" + OnlineRelease.Repository + "/releases/download/v2.0.0/Tongxu-2.0.0-win-x64.zip" }
         };
-        var release = new Dictionary<string, object> { { "draft", false }, { "prerelease", false }, { "tag_name", "v1.0.0" }, { "assets", new object[] { asset } } };
+        var release = new Dictionary<string, object> { { "draft", false }, { "prerelease", false }, { "tag_name", "v2.0.0" }, { "assets", new object[] { asset } } };
         var selected = OnlineRelease.Parse(Package.Json.Serialize(release));
-        if (selected.Version != "1.0.0") throw new Exception("Valid latest stable release rejected.");
+        if (selected.Version != "2.0.0") throw new Exception("Valid latest stable release rejected.");
         selected.VerifyDownload(bytes);
         ExpectReject(delegate { selected.VerifyDownload(new byte[0]); });
         var broken = (byte[])bytes.Clone(); broken[0] ^= 1;
@@ -381,7 +381,7 @@ internal static class Program
         foreach (var field in new[] { "draft", "prerelease" }) {
             release[field] = true; ExpectReject(delegate { OnlineRelease.Parse(Package.Json.Serialize(release)); }); release[field] = false;
         }
-        release["tag_name"] = "v1.0.0-preview"; ExpectReject(delegate { OnlineRelease.Parse(Package.Json.Serialize(release)); }); release["tag_name"] = "v1.0.0";
+        release["tag_name"] = "v2.0.0-preview"; ExpectReject(delegate { OnlineRelease.Parse(Package.Json.Serialize(release)); }); release["tag_name"] = "v2.0.0";
         var digest = asset["digest"]; asset["digest"] = ""; ExpectReject(delegate { OnlineRelease.Parse(Package.Json.Serialize(release)); }); asset["digest"] = digest;
         var url = asset["browser_download_url"]; asset["browser_download_url"] = "https://example.com/file.zip"; ExpectReject(delegate { OnlineRelease.Parse(Package.Json.Serialize(release)); }); asset["browser_download_url"] = url;
         release["assets"] = new object[0]; ExpectReject(delegate { OnlineRelease.Parse(Package.Json.Serialize(release)); });

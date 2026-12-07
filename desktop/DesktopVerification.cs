@@ -7,7 +7,7 @@ using System.Windows.Threading;
 
 namespace Tongxu.Desktop;
 
-internal static class DesktopVerification
+internal static partial class DesktopVerification
 {
     public static async Task RunAsync(LocalClient client, string? evidence)
     {
@@ -37,6 +37,8 @@ internal static class DesktopVerification
         Assert(roster.S("Owner") == "desktop-fixture-owner", "owner projection");
         var window = new MainWindow(client) { IsVerification = true };
         await window.InitializeAsync();
+        await VerifyWeComContextAsync(client, settings);
+        checks.Add("In-window WeCom QR, independent group modes, verified group mappings and a separate reply model were exercised with a synthetic CLI.");
         IconVerification.CheckPackaged(window);
         evidence ??= Path.Combine(client.Root, "evidence");
         Directory.CreateDirectory(evidence);
@@ -52,6 +54,14 @@ internal static class DesktopVerification
         checks.Add("Ten embedded icon sizes, transparent corners and shared application/window image verified.");
         await window.VerifyViewStateAsync(evidence);
         checks.Add("1000+ member rows stay virtualized; search, selection and long-output scroll survive polling.");
+        await window.VerifyMultipleBotsAsync(evidence);
+        checks.Add("Two enterprise WeChat bots share CLI/account; switching resets views, independent offline management works while the first bot stays online.");
+        await window.VerifyQQRobotAsync(evidence);
+        checks.Add("Official QQ AppID/AppSecret configuration, initial identity discovery, scoped enrollment and platform-specific desktop views verified without NapCat.");
+        await window.VerifyApplicationBotsAsync(evidence);
+        checks.Add("Feishu and DingTalk app configuration, group/member isolation, shared agent defaults and platform-specific desktop views verified with synthetic credentials; no platform connection.");
+        await window.VerifyFirstBindingAsync();
+        checks.Add("Four first-time configuration dialogs returned candidate IDs through the desktop operator without writing settings.");
         await window.VerifyPreferencesAsync(evidence);
         checks.Add("Background image persistence/reset uses isolated desktop settings.");
         await window.VerifyLanguageAndCaptionAsync(evidence);
@@ -268,6 +278,8 @@ internal static class DesktopVerification
         });
         Assert(!invalid.B("Success"), "configuration version conflict");
         checks.Add("Settings adapter refuses stale writes.");
+        await window.VerifyRemoveRunningBotAsync();
+        checks.Add("Removing the running synthetic bot shows a warning and leaves the service and both lists unchanged.");
         Assert(await window.ExitFromTrayAsync(), "tray exit completed service shutdown");
         bool offline = false;
         for (int i = 0; i < 30; i++)
@@ -309,6 +321,12 @@ internal static class DesktopVerification
         var readback = await client.SettingsAsync("read");
         Assert(readback["Paths"].S("WorkDir") == nextWork && !readback.ToJsonString().Contains("NEVER-DECRYPTED"), "masked settings/path persistence");
         checks.Add("Existing locked/validated settings save and path persistence, without migration or credential exposure.");
+        var lifecycleWindow = new MainWindow(client) { IsVerification = true };
+        lifecycleWindow.Show();
+        await lifecycleWindow.InitializeAsync();
+        await lifecycleWindow.VerifyBotLifecycleAsync(evidence);
+        lifecycleWindow.Close();
+        checks.Add("Stopped bot removal, distinct instance numbers for same-name bots, targeted permanent deletion, empty state and offline restore verified through the actual adapter.");
         await File.WriteAllTextAsync(Path.Combine(evidence, "verification.json"), new JsonObject { ["Success"] = true, ["VerifiedAtUtc"] = DateTimeOffset.UtcNow.ToString("O"), ["Checks"] = new JsonArray(checks.Select(s => JsonValue.Create(s)).ToArray()), ["RealWeComConnected"] = false, ["RealModelCalled"] = false }.ToJsonString());
         var failure = Path.Combine(evidence, "failure.txt");
         if (File.Exists(failure))

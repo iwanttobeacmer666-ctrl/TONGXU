@@ -2,6 +2,11 @@ package core
 
 const (
 	MsgGroupChatCommands     MsgKey = "group_chat_commands"
+	MsgGroupPreferenceHelp   MsgKey = "group_preference_help"
+	MsgGroupPreferenceEmpty  MsgKey = "group_preference_empty"
+	MsgGroupRoleChanged      MsgKey = "group_role_changed"
+	MsgGroupRuleAdded        MsgKey = "group_rule_added"
+	MsgGroupFileDeliverySize MsgKey = "group_file_delivery_size"
 	MsgGroupModelPicker      MsgKey = "group_model_picker"
 	MsgGroupThinkingPicker   MsgKey = "group_thinking_picker"
 	MsgGroupSettingSaved     MsgKey = "group_setting_saved"
@@ -24,8 +29,19 @@ const (
 )
 
 var groupChatMessages = map[MsgKey]map[Language]string{
-	MsgGroupCodexBusy:    {LangChinese: "Codex 当前繁忙，暂时无法回复，请稍后再试。", LangEnglish: "Codex is busy and cannot respond right now. Please try later.", LangTraditionalChinese: "Codex 目前忙碌，暫時無法回覆，請稍後再試。", LangJapanese: "Codex は現在混雑しています。後で再試行してください。", LangSpanish: "Codex está ocupado. Inténtalo más tarde."},
-	MsgGroupQueryTimeout: {LangChinese: "Codex 查询超时，请稍后再试。", LangEnglish: "The Codex query timed out. Try again later.", LangTraditionalChinese: "Codex 查詢逾時，請稍後再試。", LangJapanese: "Codex の問い合わせがタイムアウトしました。", LangSpanish: "La consulta de Codex agotó el tiempo. Reintenta luego."},
+	MsgGroupPreferenceHelp: {
+		LangChinese:            "/role 查看；/role set 描述；/role clear 清空群角色\n/rule add 内容；/rule list；/rule del 编号（个人）\n/grouprule list；/grouprule add 内容；/grouprule del 编号（增删仅管理员）",
+		LangEnglish:            "/role view; /role set description; /role clear\n/rule add text; /rule list; /rule del number (personal)\n/grouprule list; /grouprule add text; /grouprule del number (owner writes)",
+		LangTraditionalChinese: "/role 查看；/role set 描述；/role clear 清空群角色\n/rule add 內容；/rule list；/rule del 編號（個人）\n/grouprule list；/grouprule add 內容；/grouprule del 編號（增刪僅管理員）",
+		LangJapanese:           "/role 表示、/role set 説明、/role clear 消去\n/rule add 内容、/rule list、/rule del 番号（個人用）\n/grouprule list、/grouprule add 内容、/grouprule del 番号（変更は管理者のみ）",
+		LangSpanish:            "/role consultar; /role set descripción; /role clear\n/rule add texto; /rule list; /rule del número (personal)\n/grouprule list; /grouprule add texto; /grouprule del número (cambios solo del propietario)",
+	},
+	MsgGroupPreferenceEmpty:  {LangChinese: "当前没有设置。", LangEnglish: "Nothing is set here yet.", LangTraditionalChinese: "目前沒有設定。", LangJapanese: "設定はありません。", LangSpanish: "Todavía no hay ajustes."},
+	MsgGroupRoleChanged:      {LangChinese: "%s 已更新本群角色。发送 /role 可查看。", LangEnglish: "%s updated this group's role. Send /role to view it.", LangTraditionalChinese: "%s 已更新本群角色。傳送 /role 查看。", LangJapanese: "%s がグループの役割を更新しました。/role で表示できます。", LangSpanish: "%s actualizó el rol del grupo. Envía /role para verlo."},
+	MsgGroupRuleAdded:        {LangChinese: "已添加规则 #%d。", LangEnglish: "Added rule #%d.", LangTraditionalChinese: "已新增規則 #%d。", LangJapanese: "ルール #%d を追加しました。", LangSpanish: "Se añadió la regla #%d."},
+	MsgGroupFileDeliverySize: {LangChinese: "超过 QQ 群文件回传上限（8 MiB）的文件已保留在资料区。", LangEnglish: "Files over the QQ group delivery limit of 8 MiB are kept in storage.", LangTraditionalChinese: "超過 QQ 群組檔案傳送上限（8 MiB）的檔案已保留在資料區。", LangJapanese: "QQ のグループ送信上限（8 MiB）を超えるファイルは保存されています。", LangSpanish: "Los archivos que superan el límite de envío de QQ (8 MiB) siguen guardados."},
+	MsgGroupCodexBusy:        {LangChinese: "Codex 当前繁忙，暂时无法回复，请稍后再试。", LangEnglish: "Codex is busy and cannot respond right now. Please try later.", LangTraditionalChinese: "Codex 目前忙碌，暫時無法回覆，請稍後再試。", LangJapanese: "Codex は現在混雑しています。後で再試行してください。", LangSpanish: "Codex está ocupado. Inténtalo más tarde."},
+	MsgGroupQueryTimeout:     {LangChinese: "Codex 查询超时，请稍后再试。", LangEnglish: "The Codex query timed out. Try again later.", LangTraditionalChinese: "Codex 查詢逾時，請稍後再試。", LangJapanese: "Codex の問い合わせがタイムアウトしました。", LangSpanish: "La consulta de Codex agotó el tiempo. Reintenta luego."},
 	MsgGroupChatCommands: {
 		LangChinese:            "/help 全部指令\n/model 模型列表；/model 编号 切换（仅管理员，全群共用）\n/thinking 思考强度；/thinking 编号 切换（仅管理员，兼容 /thinkng）\n/context 自己会话的最近上下文报告\n/compact 排队压缩自己的会话（可能消耗额度）\n/token 共享账号剩余额度与重置时间（全员可查）\n/new 重开自己的会话；保留文件、群设置和群公开背景",
 		LangEnglish:            "/help all commands\n/model list; /model number changes the group model (owner only)\n/thinking efforts; /thinking number changes effort (owner only; /thinkng alias)\n/context your latest context report\n/compact queue native compaction of your conversation (may use quota)\n/token shared account quota and resets (everyone)\n/new restart your conversation, retaining files, group settings and public background",

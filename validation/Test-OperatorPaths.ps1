@@ -18,13 +18,13 @@ function Assert-PathRejected([scriptblock]$Action) {
 $fixture=Join-Path $PSScriptRoot ('paths-fixture-'+[guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $fixture | Out-Null
 try {
-    $base=Get-OperatorBase $ProjectRoot
-    $diskBase=Get-Content (Join-Path $ProjectRoot 'config.group-assistant.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $template=Join-Path $ProjectRoot 'config.group-assistant.example.json'
+    Copy-Item -LiteralPath $template -Destination (Join-Path $fixture 'config.group-assistant.json')
+    $base=Get-OperatorBase $fixture
+    $diskBase=Get-Content -LiteralPath $template -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-PathCheck (($base | ConvertTo-Json -Depth 20) -ceq ($diskBase | ConvertTo-Json -Depth 20)) '本机默认配置被改变。'
-    # Public templates intentionally grant no host tool directories. Exercise
-    # tool-overlap checks using a test-owned directory, not machine settings.
-    $base.ToolRoots = @((Join-Path $fixture 'fixture-tools'))
-    New-Item -ItemType Directory -Path $base.ToolRoots[0] -Force | Out-Null
+    $base.ToolRoots=@((Join-Path $fixture 'fixture-tools'))
+    New-Item -ItemType Directory -Path $base.ToolRoots[0] | Out-Null
     # Use an existing PE fixture for path-only checks; this is never run as Codex.
     # Production configuration and its potentially stale selected path stay intact.
     $base.CodexCommand=Join-Path $ProjectRoot 'bin\group-assistant.exe'
@@ -116,7 +116,7 @@ try {
     # Relocated copies get a separate default auth home; disk config stays intact.
     $copy=Join-Path $fixture 'copied-project'
     New-Item -ItemType Directory -Path $copy | Out-Null
-    Copy-Item -LiteralPath (Join-Path $ProjectRoot 'config.group-assistant.json') -Destination (Join-Path $copy 'config.group-assistant.json')
+    Copy-Item -LiteralPath $template -Destination (Join-Path $copy 'config.group-assistant.json')
     $copyBase=$base | ConvertTo-Json -Depth 20 | ConvertFrom-Json
     $missingTool=Join-Path $copy 'missing-tools'
     $copyBase.ToolRoots=@($copyBase.ToolRoots)+$missingTool

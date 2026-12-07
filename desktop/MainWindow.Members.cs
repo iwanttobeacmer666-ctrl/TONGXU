@@ -20,9 +20,10 @@ public partial class MainWindow
         _memberGroup.SelectionChanged += (_, _) => { if (!_rosterChanging) FilterMembers(); };
         var top = Flow();
         top.Children.Add(Field("当前群", _memberGroup, 350));
-        top.Children.Add(B("添加群", async () => { var id = TextPrompt.Ask(this, Localization.T("添加群"), Localization.T("企业微信群稳定群 ID")); if (id != null) await MutationAsync(new() { ["Action"] = "group-add", ["Group"] = id }); }, "Primary"));
+        top.Children.Add(B("添加群", async () => { var id = TextPrompt.Ask(this, Localization.T("添加群"), Localization.T(_settings.S("Platform") == "qq" ? "原样输入 /whoami 返回的 QQ 群 ID（OpenID）" : "原样输入企业微信 /whoami 返回的群 ID")); if (id != null) await MutationAsync(new() { ["Action"] = "group-add", ["Group"] = id }); }, "Primary"));
         top.Children.Add(B("启用群", () => GroupActionAsync("group-enable")));
         top.Children.Add(B("停用群", () => GroupActionAsync("group-disable")));
+        top.Children.Add(B("任务限额", EditTaskLimitsAsync));
         top.Children.Add(B("重新核验群清理", () => GroupActionAsync("cleanup-retry")));
         Put(g, top, 0);
         var actions = Flow();

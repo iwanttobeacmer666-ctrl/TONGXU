@@ -33,6 +33,12 @@ public class ViewRow : INotifyPropertyChanged
     }
     public string Group => Data.S("Group"); public string User => Data.S("User"); public string ID => Data.S("ID");
     public string Name => Data.S("Name"); public string Size => J.Bytes(Data.N("Bytes"));
+    public string PlatformLabel => PlatformName(Data.S("Platform"));
+    public static string PlatformName(string platform) => platform switch { "wecom" => Localization.T("企业微信"), "qq" => "QQ", "feishu" => Localization.T("飞书"), "dingtalk" => Localization.T("钉钉"), _ => platform };
+    public string AgentLabel => AgentName(Data.S("Agent"));
+    public static string AgentName(string agent) => agent switch { "claude" => "Claude Code", "agy" => "Antigravity (AGY)", _ => "Codex CLI" };
+    public string InstanceLabel => Data.S("InstanceLabel");
+    public string BotStatus => Localization.T(Data.S("BotStatus"));
     public bool Enabled => Data.B("Enabled"); public bool IsOwner => Data.B("IsOwner");
     public string State => Data.S("State") is { Length: > 0 } s ? s : Enabled ? "enabled" : "disabled";
     public string Status => J.State(State); public string GroupStatus => Data.B("GroupEnabled") ? Localization.T("群已启用") : Localization.T("群已停用");

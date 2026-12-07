@@ -46,7 +46,7 @@ func (s *Service) inspect(ctx context.Context, id Identity, kind string) (Native
 	if err := os.Mkdir(filepath.Join(dir, ".ccga-tmp"), 0700); err != nil {
 		return NativeInspection{}, err
 	}
-	return runner.Inspect(ctx, &Snapshot{Dir: dir, Identity: id, Settings: s.chat.Settings(id.Group)}, kind)
+	return runner.Inspect(ctx, &Snapshot{Dir: dir, Identity: id, Settings: s.agentChat.Settings(id.Group)}, kind)
 }
 
 func pickerKey(id Identity, kind string) string { return conversationKey(id) + ":" + kind }
@@ -87,7 +87,7 @@ func (s *Service) controlCommand(ctx context.Context, id Identity, command, arg 
 		return Response{Text: s.quotaText(result.Quota)}
 	}
 	if arg != "" {
-		if id.User != "wecom:"+s.cfg.Owner {
+		if id.User != MemberPrincipal(s.cfg.Owner) {
 			return s.failure(ErrDenied)
 		}
 		s.selectionMu.Lock()
@@ -102,7 +102,7 @@ func (s *Service) controlCommand(ctx context.Context, id Identity, command, arg 
 		if !exists || time.Since(picker.At) > 10*time.Minute {
 			return Response{Text: s.T(core.MsgGroupPickFirst, command)}
 		}
-		settings := s.chat.Settings(id.Group)
+		settings := s.agentChat.Settings(id.Group)
 		if command == "/model" {
 			if number > len(picker.Models) {
 				return s.failure(ErrInvalid)
@@ -116,7 +116,7 @@ func (s *Service) controlCommand(ctx context.Context, id Identity, command, arg 
 			settings.Model = picker.Model
 			settings.Effort = picker.Efforts[number-1]
 		}
-		if err := s.chat.SetSettings(id.Group, settings); err != nil {
+		if err := s.agentChat.SetSettings(id.Group, settings); err != nil {
 			return s.failure(err)
 		}
 		// Invalidate every member's effort menu after a model/settings change.
@@ -192,11 +192,11 @@ func (s *Service) displayTime(when time.Time) string {
 }
 
 func (s *Service) contextText(id Identity) string {
-	item := s.chat.Conversation(id)
+	item := s.agentChat.Conversation(id)
 	if item.ThreadID == "" {
 		return s.T(core.MsgGroupNoConversation)
 	}
-	selected := s.chat.Settings(id.Group)
+	selected := s.agentChat.Settings(id.Group)
 	if item.Context == nil || item.Context.ContextWindow <= 0 || item.Context.UsedTokens < 0 || item.ObservedAt.IsZero() || selected.Model != "" && selected.Model != item.Model {
 		return s.T(core.MsgGroupNoNativeData)
 	}

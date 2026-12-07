@@ -51,6 +51,11 @@ func (s *ChatState) threadIDs(id Identity) []string {
 func (s *ChatState) forgetMember(id Identity) error {
 	return s.change(func(data *chatData) error {
 		delete(data.Conversations, conversationKey(id))
+		prefs := data.Preferences[id.Group]
+		if len(prefs.Rules) != 0 {
+			prefs.Rules = removeMemberRules(prefs.Rules, id.User)
+			data.Preferences[id.Group] = prefs
+		}
 		for thread, owner := range data.ThreadOwners {
 			if owner == id {
 				delete(data.ThreadOwners, thread)
@@ -130,7 +135,7 @@ func (s *Service) memberFingerprint(ctx context.Context, actors []Identity) (str
 	var files, bytes int64
 	threads := 0
 	for _, id := range actors {
-		if !validIdentity(id) || id.User == s.store.admin || !strings.HasPrefix(id.User, "wecom:") || s.actorEnabled(id) || !s.MemberCleanupReady(id.Group, strings.TrimPrefix(id.User, "wecom:")) {
+		if !validIdentity(id) || id.User == s.store.admin || !(strings.HasPrefix(id.User, "wecom:") || qqAccount(id.User) != "") || s.actorEnabled(id) || !s.MemberCleanupReady(id.Group, strings.TrimPrefix(id.User, "wecom:")) {
 			return "", 0, 0, 0, ErrDenied
 		}
 		data, _ := json.Marshal(id)
@@ -155,6 +160,15 @@ func (s *Service) memberFingerprint(ctx context.Context, actors []Identity) (str
 		data, _ = json.Marshal(ids)
 		h.Write(data)
 		threads += len(ids)
+		claude, err := s.claudeMemberThreads(id)
+		if err != nil {
+			return "", 0, 0, 0, err
+		}
+		data, _ = json.Marshal(claude)
+		h.Write(data)
+		for _, state := range claude {
+			threads += len(state.IDs)
+		}
 	}
 	return hex.EncodeToString(h.Sum(nil)), files, bytes, threads, nil
 }
@@ -234,12 +248,20 @@ func (s *Service) DeleteMembers(ctx context.Context, owner, code string, actors 
 		threads := s.chat.threadIDs(id)
 		if len(threads) > 0 {
 			cleaner, ok := s.runner.(ThreadCleaner)
+			if _, claude := s.runner.(*ClaudeRunner); claude {
+				cleaner, ok = &NativeRunner{Command: s.cfg.CodexCommand, Home: s.cfg.CodexHome,
+					StateHome: s.cfg.CodexStateDir, WindowsSandbox: s.cfg.WindowsSandbox,
+					Verified: s.cfg.BoundaryVerified, Admin: s.store.admin}, true
+			}
 			if !ok {
 				return ErrUnavailable
 			}
 			if err := cleaner.DeleteThreads(ctx, s.cfg.WorkDir, threads); err != nil {
 				return err
 			}
+		}
+		if err := s.deleteClaudeMemberThreads(ctx, id); err != nil {
+			return err
 		}
 		s.store.mu.Lock()
 		err := s.store.root.RemoveAll(memberBase(id))

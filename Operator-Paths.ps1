@@ -118,6 +118,12 @@ function Merge-OperatorPaths($Base, $Setup = $null) {
             $config.($property.Name) = $property.Value
         }
     }
+    if($null -ne $Base.PSObject.Properties['SharedCodexPaths']){
+        $config.CodexCommand=$Base.SharedCodexPaths.CodexCommand
+        $config.CodexHome=$Base.SharedCodexPaths.CodexHome
+        $config.PSObject.Properties.Remove('SharedCodexPaths')
+    }
+    $config.PSObject.Properties.Remove('SharedClaudePaths')
     return $config
 }
 
@@ -151,13 +157,21 @@ function Test-SetupOverlap([string]$A, [string]$B) {
 function Assert-OperatorPaths($Base, $Setup) {
     if ($null -eq $Setup.PSObject.Properties['Paths']) { return } # v1 settings stay unchanged.
     $config = Merge-OperatorPaths $Base $Setup
-    if (-not (Test-NativeCodexPath $config.CodexCommand)) { throw '所选 Codex exe 已失效，请在菜单重新扫描或指定。' }
-    $null = Assert-LocalSetupPath (Split-Path $config.CodexCommand -Parent) -AllowDriveRoot
-    if ((Get-Item -LiteralPath $config.CodexCommand -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Codex 程序不能通过文件链接指定。' }
-    $dirs = @('DataDir','WorkDir','SoftwareDir','StateDir','CodexHome')
+    $isAGY = $null -ne $Setup.PSObject.Properties['AgentSettings'] -and $null -ne $Setup.AgentSettings.PSObject.Properties['Engine'] -and $Setup.AgentSettings.Engine -ceq 'agy'
+    $dirs = @('DataDir','WorkDir','SoftwareDir','StateDir')
+    if ($isAGY) { $program = Get-SetupAGYCommand $Setup }
+    else {
+        if (-not (Test-NativeCodexPath $config.CodexCommand)) { throw '所选 Codex exe 已失效，请在菜单重新扫描或指定。' }
+        $program = $config.CodexCommand
+        $dirs += 'CodexHome'
+    }
+    if ($program -and (Test-Path -LiteralPath $program -PathType Leaf)) {
+        $null = Assert-LocalSetupPath (Split-Path $program -Parent) -AllowDriveRoot
+        if ((Get-Item -LiteralPath $program -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Agent 程序不能通过文件链接指定。' }
+    }
     foreach ($key in $dirs) {
         $path = Assert-LocalSetupPath $config.$key
-        if (Test-SetupOverlap $path $config.CodexCommand) { throw 'Codex 程序不能位于工作、状态或认证目录内。' }
+        if ($program -and (Test-SetupOverlap $path $program)) { throw 'Agent 程序不能位于工作、状态或认证目录内。' }
         if ($env:SYSTEMROOT -and (Test-SetupOverlap $path $env:SYSTEMROOT)) { throw '工作与认证目录不能包含 Windows 系统目录。' }
         foreach ($reserved in @('backend','source','bin','build-cache','runtime')) {
             $reservedPath = Join-Path $PSScriptRoot $reserved
@@ -177,9 +191,13 @@ function Assert-OperatorPaths($Base, $Setup) {
     # protects personal CodexHome; it remains mandatory before save/start/login.
 }
 
-function Read-OperatorPaths($Base, $Setup = $null, [switch]$ChooseCodex) {
+function Read-OperatorPaths($Base, $Setup = $null, [switch]$ChooseCodex, [switch]$SharedCodex) {
+    if($null -ne $Base.PSObject.Properties['SharedCodexPaths']){$SharedCodex=$true}
     $config = Merge-OperatorPaths $Base $Setup
-    $codex = Select-NativeCodex $config.CodexCommand -Choose:$ChooseCodex
+    if ($SharedCodex) {
+        if (-not (Test-NativeCodexPath $config.CodexCommand)) { throw '共享 Codex 程序不可用，请先在桌面的共享 Codex 设置中修正。' }
+        $codex = $config.CodexCommand
+    } else { $codex = Select-NativeCodex $config.CodexCommand -Choose:$ChooseCodex }
     $defaultRoot = Split-Path $config.DataDir -Parent
     Write-Host "输出：$($config.DataDir)；临时工作：$($config.WorkDir)"
     $root = Read-SetupText '工作根目录（回车保留当前各目录）' $defaultRoot
@@ -196,6 +214,7 @@ function Read-OperatorPaths($Base, $Setup = $null, [switch]$ChooseCodex) {
     }
     if ((Read-SetupText '高级设置：分别指定各目录？Y/N' 'N') -ieq 'Y') {
         foreach ($key in @('DataDir','WorkDir','SoftwareDir','StateDir','CodexHome')) {
+            if ($SharedCodex -and $key -ceq 'CodexHome') { continue }
             $paths[$key] = Read-SetupText "$key 目录（回车保留）" $paths[$key]
         }
     }

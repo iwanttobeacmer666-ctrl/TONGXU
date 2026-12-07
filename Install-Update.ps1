@@ -50,6 +50,18 @@ try {
             catch [IO.IOException] { if ([DateTime]::UtcNow -ge $taskDeadline) { throw 'Application still in use; no installation performed.' }; Start-Sleep -Milliseconds 250 }
         }
     }
+    # Additional bot processes hold their own locks. Keep every one sealed
+    # while the shared executable is replaced; never trust only the selected bot.
+    . (Join-Path $ProjectRoot 'Bot-Registry.ps1')
+    $taskLocks.Add((Open-OperatorLock (Get-BotDataRoot $ProjectRoot) 'bots.lock'))
+    foreach ($taskBot in (Get-BotRegistry $ProjectRoot).Bots) {
+        if ($taskBot.ID -ceq 'legacy') { continue }
+        $taskContext = Get-BotContext $ProjectRoot $taskBot.ID
+        if (-not (Test-Path -LiteralPath $taskContext.Runtime)) { continue }
+        foreach ($taskName in @('launcher.lock','operator.lock','service.lock')) {
+            $taskLocks.Add((Open-OperatorLock $taskContext.Runtime $taskName))
+        }
+    }
     $taskCanRestart = $true
     $taskAssembly = Join-Path $ProjectRoot 'bin\desktop\tongxu.dll'
     $taskInstalledVersion = [Reflection.AssemblyName]::GetAssemblyName($taskAssembly).Version

@@ -9,14 +9,56 @@ import (
 	"github.com/chenhg5/cc-connect/groupassistant"
 )
 
+func TestAGYConfigurationDoesNotRequireCodex(t *testing.T) {
+	root := t.TempDir()
+	agy := filepath.Join(root, "agy.exe")
+	if err := os.WriteFile(agy, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	config := settings{DataDir: filepath.Join(root, "data"), Config: groupassistant.Config{
+		Agent: "agy", AGYCommand: agy, WindowsSandbox: "appcontainer", WorkDir: filepath.Join(root, "work"),
+		StateDir: filepath.Join(root, "state"), Owner: "owner", Groups: []string{"group"}, Effort: "extra",
+	}}
+	path := filepath.Join(root, "bot.json")
+	save := func() {
+		t.Helper()
+		data, err := json.Marshal(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save()
+	valid, err := readConfig(path)
+	if err != nil || valid.CodexCommand != "" || valid.CodexHome != "" {
+		t.Fatalf("independent AGY configuration rejected: %v", err)
+	}
+	config.WindowsSandbox = "mxc"
+	save()
+	if _, err := readConfig(path); err == nil {
+		t.Fatal("AGY accepted another engine's sandbox")
+	}
+}
+
 func TestConfigurationRejectsResourcesExposedThroughToolRoots(t *testing.T) {
 	base := t.TempDir()
 	t.Setenv("CODEX_HOME", filepath.Join(base, "personal"))
 	good := settings{Config: groupassistant.Config{Owner: "owner", Groups: []string{"group"}, WorkDir: filepath.Join(base, "turns"), CodexHome: filepath.Join(base, "group-home"), CodexCommand: filepath.Join(base, "codex.exe"), WindowsSandbox: "mxc"}, DataDir: filepath.Join(base, "data")}
-	for _, name := range []string{"valid", "parent-tool", "data-tool", "work-tool", "credential-tool", "personal-home", "overlap", "broad-domain", "duplicate-group", "invalid-owner", "duplicate-member", "unknown-member-group", "owner-in-members"} {
+	for _, name := range []string{"valid", "valid-bot", "invalid-native-state", "invalid-effort", "invalid-model-control", "parent-tool", "data-tool", "work-tool", "credential-tool", "personal-home", "overlap", "broad-domain", "duplicate-group", "invalid-owner", "duplicate-member", "unknown-member-group", "owner-in-members"} {
 		t.Run(name, func(t *testing.T) {
 			cfg := good
 			switch name {
+			case "valid-bot":
+				cfg.Model, cfg.Effort, cfg.Prompt = "fixture-model", "high", "fixture instructions"
+				cfg.CodexStateDir = filepath.Join(base, "state", "codex")
+			case "invalid-native-state":
+				cfg.CodexStateDir = cfg.DataDir
+			case "invalid-effort":
+				cfg.Effort = "unsupported"
+			case "invalid-model-control":
+				cfg.Model = "model\ninvalid"
 			case "parent-tool":
 				cfg.ToolRoots = []string{base}
 			case "data-tool":
@@ -51,7 +93,7 @@ func TestConfigurationRejectsResourcesExposedThroughToolRoots(t *testing.T) {
 				t.Fatal(e)
 			}
 			parsed, e := readConfig(configFile)
-			if name == "valid" {
+			if name == "valid" || name == "valid-bot" {
 				if e != nil || parsed.BoundaryVerified {
 					t.Fatalf("valid disabled config rejected: %+v %v", parsed, e)
 				}

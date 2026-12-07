@@ -32,7 +32,8 @@ type manageRequest struct {
 	Action, Version, Group, User, Task string
 	Name, Confirm, Scope, FileVersion  string
 	Offset, Limit                      int
-	Names                              []string `json:",omitempty"`
+	Names                              []string                   `json:",omitempty"`
+	BotLimits, GroupLimits             *groupassistant.TaskLimits `json:",omitempty"`
 }
 type manageReply struct {
 	Success, Online, Applied, CleanupReady bool
@@ -45,6 +46,7 @@ type manageReply struct {
 	Documents                              *groupassistant.DocumentResult      `json:",omitempty"`
 	DeletePreview                          *groupassistant.MemberDeletePreview `json:",omitempty"`
 	FileOperation                          *groupassistant.FileOperationView   `json:",omitempty"`
+	Limits                                 *taskLimitView                      `json:",omitempty"`
 }
 
 const maxManageRequest = 64 << 10
@@ -59,6 +61,7 @@ type operatorManager struct {
 	stopping   bool
 	sealUpdate func() bool // seals callbacks only when all delivery has finished
 	started    time.Time
+	wecomChat  *wecomChatProgress
 }
 
 var errNoOperatorServer = errors.New("no operator server")
@@ -117,11 +120,44 @@ func readOperator(path string) (map[string]json.RawMessage, string, string, []gr
 	var raw map[string]json.RawMessage
 	var owner string
 	var groups []groupRecord
-	if json.Unmarshal(data, &raw) != nil || json.Unmarshal(raw["Owner"], &owner) != nil || json.Unmarshal(raw["Groups"], &groups) != nil || len(groups) == 0 || len(groups) > 16 {
+	if json.Unmarshal(data, &raw) != nil || json.Unmarshal(raw["Owner"], &owner) != nil || json.Unmarshal(raw["Groups"], &groups) != nil || len(groups) > 16 {
 		return nil, "", "", nil, errors.New("invalid operator settings")
 	}
 	if strings.TrimSpace(owner) == "" || len(owner) > 250 || strings.ContainsAny(owner, "\x00\r\n") {
 		return nil, "", "", nil, errors.New("invalid owner")
+	}
+	var platform string
+	if value, ok := raw["Platform"]; ok {
+		if json.Unmarshal(value, &platform) != nil {
+			return nil, "", "", nil, errors.New("invalid platform")
+		}
+	}
+	if platform == "qq" {
+		var qq qqSettings
+		if json.Unmarshal(raw["QQ"], &qq) != nil {
+			return nil, "", "", nil, errors.New("invalid QQ settings")
+		}
+		ids := make([]string, 0, len(groups))
+		for _, g := range groups {
+			ids = append(ids, g.ID)
+		}
+		if validateConnectionRoster(settings{Config: groupassistant.Config{Platform: "qq", Owner: owner, Groups: ids}, QQ: &qq}) != nil {
+			return nil, "", "", nil, errors.New("invalid QQ roster")
+		}
+	} else if platform == "feishu" || platform == "dingtalk" {
+		var app string
+		if json.Unmarshal(raw["BotID"], &app) != nil {
+			return nil, "", "", nil, errors.New("application account missing")
+		}
+		ids := make([]string, 0, len(groups))
+		for _, g := range groups {
+			ids = append(ids, g.ID)
+		}
+		if len(groups) == 0 || validateConnectionRoster(settings{Config: groupassistant.Config{Platform: platform, Owner: owner, Groups: ids}, Application: &appSettings{AppID: app}}) != nil {
+			return nil, "", "", nil, errors.New("invalid application roster")
+		}
+	} else if len(groups) == 0 || platform != "" && platform != "wecom" {
+		return nil, "", "", nil, errors.New("invalid platform roster")
 	}
 	seen := map[string]bool{}
 	for _, group := range groups {
@@ -168,6 +204,10 @@ func (m *operatorManager) handle(ctx context.Context, req manageRequest) manageR
 	}
 	if m.owner != "" && owner != m.owner {
 		out.Message = "管理员与运行实例不一致，拒绝修改。"
+		return out
+	}
+	if req, err = normalizePlatformRequest(raw, req); err != nil {
+		out.Message = "群或成员 ID 不属于当前机器人，请核对账号及 ID。"
 		return out
 	}
 	out.Version = version

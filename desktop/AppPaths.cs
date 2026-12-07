@@ -19,4 +19,5 @@ internal static class AppPaths
     public static string Runtime(string root) => Installed(root)
         ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Tongxu", "runtime")
         : Path.Combine(root, "runtime");
+    public static string DataRoot(string root) => Installed(root) ? Path.GetDirectoryName(Runtime(root))! : root;
 }

@@ -72,10 +72,13 @@ func controlToolSpecs() []core.DynamicTool {
 			"purpose": map[string]any{"type": "string", "enum": []string{"preview", "document", "software"}},
 		}, "url", "purpose", "target"),
 		makeTool("workspace_software", "Manage actor-scoped software: list, install Python binary wheels or npm packages with install scripts disabled, or remove a managed installation. Install/remove ALWAYS waits for the owner. Managed software is read-only to ordinary code. Never change global/system tools or environment. Other installers are unsupported; do not simulate them with shell commands.", map[string]any{
-			"action":    map[string]any{"type": "string", "enum": []string{"list", "install", "remove"}},
-			"ecosystem": map[string]any{"type": "string", "enum": []string{"python", "node", ""}},
-			"package":   str("One package name with optional exact version, e.g. requests==2.32.0 or lodash@4.17.21; no URLs, options or local paths"),
-			"id":        str("Managed installation ID for removal; empty otherwise"),
+			"action": map[string]any{"type": "string", "enum": []string{"list", "install", "remove"}},
+			"ecosystem": map[string]any{
+				"type": "string", "enum": []string{"python", "node", noSoftwareEcosystem},
+				"description": "Use python or node for install, and none for list or remove.",
+			},
+			"package": str("One package name with optional exact version, e.g. requests==2.32.0 or lodash@4.17.21; no URLs, options or local paths"),
+			"id":      str("Managed installation ID for removal; empty otherwise"),
 		}, "action", "ecosystem", "package", "id"),
 	}
 }

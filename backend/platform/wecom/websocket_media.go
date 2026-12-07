@@ -477,9 +477,15 @@ func (p *WSPlatform) deliverWSMediaInbound(body *wsMsgCallbackBody, sessionKey, 
 			downloadErr = ctx.Err()
 		}
 		if downloadErr != nil {
-			p.mediaFailure(rctx, downloadErr)
+			canceled := parent.Err() != nil
+			// Task cleanup must not wait for the platform to acknowledge a notice.
+			guarded.admission.Close()
+			if !canceled {
+				p.mediaFailure(rctx, downloadErr)
+			}
 			return
 		}
+		defer guarded.admission.Close()
 		guarded.message.Images, guarded.message.Files = images, fileAtts
 		guarded.admission.Downloaded()
 		p.mediaHandler(guarded.admission.Context, p, guarded.message)
